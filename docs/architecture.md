@@ -30,7 +30,8 @@ The GPUI app calls the core directly. The Mac app reaches it through UniFFI bind
   radio, and mixes. See [autoplay.md](autoplay.md). `deezer` is a cached, rate-limited client for Deezer's public
   API, used only when the user turns it on. `upcoming` (announced albums by library artists) and `album_heat` (each
   album song's popularity) also come from Deezer.
-- `reporting`: scrobbles and now playing. Reports made offline are sent later.
+- `reporting`: scrobbles and now playing. Reports made offline are sent later. `listenbrainz` optionally sends
+  listens directly, with its own bounded, persistent queue so a failure never delays server reports.
 - `downloads`, `songcache`: offline downloads, and the cache of played songs.
 - `artwork`, `covers`: cover art on disk, animated covers (`artwork/animated.rs`), and the ready-made playlist
   covers the New Playlist dialog uploads.
@@ -106,6 +107,20 @@ The library, caches and downloads go in the platform's data folder: XDG on Linux
 and `%LocalAppData%\NaviaData` on Windows. Settings go in the config folder, on macOS in the user defaults. Before an
 import, the old settings are saved beside them as `settings-before-import.json`. Passwords are kept in the system
 keyring: Secret Service on Linux, the Keychain on macOS and Credential Manager on Windows.
+
+Scrobble Plays in Settings chooses one destination: Off, Server or ListenBrainz. Server is the default; ListenBrainz
+shows the token controls and sends listens directly without submitting plays or now-playing states to the server.
+Existing on/off preferences become Server/Off, with a saved token keeping direct reporting selected. Settings-file
+version 2 stores the destination name; version 1 boolean imports become Server/Off without depending on local tokens.
+The token is saved in ordinary per-account settings, not the keyring, and is left out of settings exports. Every
+destination follows Private mode and the account's play threshold. Playing-now reports go out only once audio is
+heard; only counted listens are queued offline, with their original start time. Changing destinations keeps each
+destination's pending listens separate, and retains the token. Disconnecting ListenBrainz or replacing its token
+discards its queued listens; switching accounts or quitting keeps them. Direct reporting does not write server play
+counts. Retries run independently of automatic library sync, checking every 30 seconds
+while ListenBrainz reporting is selected and allowed. Requests use the
+[ListenBrainz API](https://listenbrainz.readthedocs.io/en/latest/users/api/core.html), with a token in the authorization
+header, and respect its rate-limit retry headers.
 
 Each account's data has a folder named after a key, an MD5 of the server address and the username it was first used
 with. Its settings use the same key. Navidrome's account id is kept in that folder's library. Signing in at another

@@ -25,6 +25,7 @@ pub mod error;
 pub mod lanyard;
 pub mod library;
 pub mod listen_along;
+pub mod listenbrainz;
 pub mod listen_channel;
 pub mod lyrics;
 mod pacer;

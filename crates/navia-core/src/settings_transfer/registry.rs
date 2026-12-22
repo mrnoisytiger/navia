@@ -6,7 +6,7 @@ use serde_json::Value;
 use super::values::{Codec, Kind};
 
 /// changes only when a key is renamed, removed or changes type, with a step in [`super::migrate`]. a new key needs none.
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = 2;
 
 /// file keys once used. never use one again.
 pub const RETIRED: &[&str] = &[];
@@ -202,7 +202,7 @@ pub const SETTINGS: &[Setting] = &[
     setting("shortcuts.windows", Kind::Shortcuts, "{}").desktop("global_keys").only(Platform::Windows),
     switch("playback.autoplay", "true").account().mac("account.{account}.autoplay").desktop("accounts/{account}/autoplay"),
     switch("privacy.private_mode", "false").account().personal().mac("account.{account}.privateMode").desktop("accounts/{account}/private_mode"),
-    switch("reporting.scrobble", "true").account().personal().mac("account.{account}.scrobbleChoice").desktop("scrobble_choices/{account}"),
+    setting("reporting.scrobble", Kind::Choice(&["off", "server", "listenbrainz"]), "\"server\"").account().personal().mac("account.{account}.scrobbleChoice").desktop("scrobble_choices/{account}"),
     setting("tables.song_columns", Kind::Names(&["artist", "album", "genre", "added", "plays"]), "[\"artist\",\"album\"]")
         .account()
         .mac("account.{account}.songColumns")
@@ -240,6 +240,7 @@ pub fn find(key: &str) -> Option<&'static Setting> {
 
 /// the Mac's defaults left out of the file, with why. a trailing `*` matches the rest.
 pub const MAC_INTERNAL: &[(&str, &str)] = &[
+    ("listenBrainzTokens", "account tokens"),
     ("volume", "state"),
     ("muted", "state"),
     ("shuffle", "state"),
@@ -285,6 +286,7 @@ pub const MAC_INTERNAL: &[(&str, &str)] = &[
 
 /// the desktop app's settings file entries left out, likewise.
 pub const DESKTOP_INTERNAL: &[(&str, &str)] = &[
+    ("listenbrainz_tokens", "account tokens"),
     ("volume", "state"),
     ("muted", "state"),
     ("view", "state"),
@@ -370,6 +372,7 @@ pub const TABLES: &[(&str, TableUse)] = &[
     ("playlist_song", TableUse::Internal),
     ("sync_state", TableUse::Internal),
     ("unsent_play", TableUse::Internal),
+    ("listenbrainz_queue", TableUse::Internal),
     ("recent_play", TableUse::Internal),
     ("similar_artist", TableUse::Internal),
     ("top_songs", TableUse::Internal),

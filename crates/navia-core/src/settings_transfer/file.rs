@@ -51,9 +51,13 @@ impl SettingsFile {
 
     pub fn parse(text: &str) -> std::result::Result<Self, ReadError> {
         let text = text.trim_start_matches('\u{feff}');
-        let Ok(Value::Object(mut root)) = serde_json::from_str::<Value>(text) else {
+        let Ok(Value::Object(root)) = serde_json::from_str::<Value>(text) else {
             return Err(if text.contains(&format!("\"{FORMAT}\"")) { ReadError::Damaged } else { ReadError::NotSettings });
         };
+        Self::from_root(root)
+    }
+
+    pub(super) fn from_root(mut root: Map<String, Value>) -> std::result::Result<Self, ReadError> {
         if root.get("format").and_then(Value::as_str) != Some(FORMAT) {
             return Err(ReadError::NotSettings);
         }

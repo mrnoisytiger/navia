@@ -1121,11 +1121,12 @@ import NaviaCoreFFI
                 lists.scope = .all
                 results.append(["mine": group(.mine), "shared": group(.shared), "marked": library.playlists.filter { $0.section == .mine && $0.isPublic }.map(\.name),
                                 "hasOthers": lists.hasOthers, "scopes": scopes])
-            // `scrobbleSet=0|1` sets Scrobble plays. `scrobbleReport` reads it back.
-            case "scrobbleSet": shell.chooseScrobble(value == "1")
+            // `scrobbleSet=off|server|listenbrainz`, `scrobbleReport`.
+            case "scrobbleSet":
+                if let mode = ScrobbleChoice(rawValue: value) { shell.chooseScrobble(mode) }
             case "scrobbleReport":
-                let choice = UserDefaults.standard.object(forKey: AccountPrefs.key("scrobbleChoice")) as? Bool
-                results.append(["scrobblePlays": shell.scrobblePlays, "choice": choice.map { $0 ? "on" : "off" } ?? "none", "testRun": CoreMode.isTestRun])
+                let choice = UserDefaults.standard.string(forKey: AccountPrefs.key("scrobbleChoice"))
+                results.append(["scrobbleMode": shell.scrobbleMode.rawValue, "choice": choice ?? "none", "testRun": CoreMode.isTestRun])
             case "playlistCovers":
                 results.append(["playlistCovers": library.playlists.map { ["id": $0.id, "name": $0.name, "smart": $0.isSmart, "server": $0.coverURL != nil, "grid": $0.collage.count] as [String: Any] }])
             // `playlistTint=<id>` reports the cover, the tint read from it and the page's neutral state.
@@ -1270,7 +1271,7 @@ import NaviaCoreFFI
                 let choices: [Int] = (library.playThreshold?.choices ?? []).map { Int($0) }
                 results.append(["percent": Int(shown?.percent ?? 0), "cap": shown?.capAtFourMinutes ?? false,
                                 "corePercent": Int(saved?.percent ?? 0), "coreCap": saved?.capAtFourMinutes ?? false,
-                                "choices": choices, "scrobblePlays": shell.scrobblePlays, "privateMode": player.privateMode])
+                                "choices": choices, "scrobbleMode": shell.scrobbleMode.rawValue, "privateMode": player.privateMode])
             case "privateMode": player.privateMode = value == "1"
             case "qualityReport":
                 if let q = library.quality {

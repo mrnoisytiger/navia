@@ -207,7 +207,7 @@ impl Shell {
     }
 
     pub fn field_masked(&self, target: &TextTarget) -> bool {
-        *target == TextTarget::ConnectPassword && self.connect.as_ref().is_some_and(|c| !c.reveal)
+        *target == TextTarget::ListenBrainzToken || (*target == TextTarget::ConnectPassword && self.connect.as_ref().is_some_and(|c| !c.reveal))
     }
 
     pub fn connect_test(&mut self, cx: &mut Context<Self>) {
@@ -336,6 +336,7 @@ impl Shell {
     /// Signs out. Forgets the password and returns to sign-in. The account's library, queue and downloads stay on disk.
     pub fn sign_out(&mut self, cx: &mut Context<Self>) {
         let account = self.core.as_ref().map(|c| SavedAccount { url: c.lib.server_url().to_string(), user: c.lib.username().to_string() });
+        self.forget_listenbrainz(&self.order_key());
         self.confirm = None;
         self.detach_core(cx);
         account::clear_saved();

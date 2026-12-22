@@ -338,7 +338,12 @@ fn migrations() -> Vec<String> {
     // a song of a two-way playlist whose file was missing on the server at the last sync.
     "ALTER TABLE playlist_sync_base ADD COLUMN away INTEGER NOT NULL DEFAULT 0;".to_string(),
     // without it every look at the favorites reads the whole song table.
-    "CREATE INDEX idx_song_starred ON song(starred DESC, rowid) WHERE starred IS NOT NULL;".to_string()]
+    "CREATE INDEX idx_song_starred ON song(starred DESC, rowid) WHERE starred IS NOT NULL;".to_string(),
+    "CREATE TABLE listenbrainz_queue (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        destination BLOB NOT NULL,
+        payload TEXT NOT NULL
+    );".to_string()]
 }
 
 const SONG_KEYS: &str = "artist_key = navia_sort_key(coalesce(json_extract(data, '$.displayArtist'), json_extract(data, '$.artist'), '')), album_key = navia_sort_key(coalesce(json_extract(data, '$.album'), ''))";
