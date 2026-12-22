@@ -182,14 +182,18 @@ private nonisolated final class DownloadEvents: DownloadListener, @unchecked Sen
     var allSongs: any SongsViewModel { songsModel }
     var collectionRevision: Int { collection.revision }
 
-    init(login: CoreLogin?, reportPlays: Bool, signedIn: NaviaSignIn? = nil) {
+    init(login: CoreLogin?, scrobbleMode: ScrobbleChoice, signedIn: NaviaSignIn? = nil) {
         self.login = login
         var opened: NaviaCore?
         var failure: String?
         if let login {
             do {
                 opened = try openCore(serverUrl: login.url, username: login.user, password: login.password,
-                                      options: CoreOptions(reportPlays: reportPlays, dataDir: CoreMode.dataDir, testRun: CoreMode.isTestRun), signedIn: signedIn)
+                                      options: CoreOptions(reportPlays: scrobbleMode.reportingMode == .server && scrobbleMode.reportingOn
+                                                           && !UserDefaults.standard.bool(forKey: AccountPrefs.key("privateMode"))
+                                                           && !UserDefaults.standard.bool(forKey: AccountPrefs.key("offline")),
+                                                           dataDir: CoreMode.dataDir, testRun: CoreMode.isTestRun), signedIn: signedIn)
+                opened?.setScrobbleMode(mode: scrobbleMode.reportingMode.coreMode)
             } catch {
                 failure = "\(error)"
             }

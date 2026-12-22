@@ -163,6 +163,21 @@ enum LyricSweep: String { case off, words, all }
 enum TopNav: String { case always, auto, off }
 enum PlayerView: String { case lyrics, artwork, queue }
 
+enum ScrobbleChoice: String {
+    case off, server, listenBrainz = "listenbrainz"
+
+    var coreMode: NaviaCoreFFI.ScrobbleMode {
+        switch self {
+        case .off: .off
+        case .server: .server
+        case .listenBrainz: .listenBrainz
+        }
+    }
+
+    var reportingMode: ScrobbleChoice { CoreLogin.reportOverride && self == .off ? .server : self }
+    var reportingOn: Bool { !CoreMode.useSample && (CoreLogin.reportOverride || (self != .off && !CoreMode.isTestRun)) }
+}
+
 @Observable final class ShellModel {
     /// The signed-in account's models. They change on sign-in, sign-out and server change, and `sessionEpoch` then
     /// rebuilds every page.
@@ -733,21 +748,31 @@ enum PlayerView: String { case lyrics, artwork, queue }
     /// full screen has no desktop behind it, so the window keeps the plain system color there.
     var systemBackdrop: Bool { !translucencyActive && !inFullScreen }
 
-    /// Scrobbling for this account. On unless turned off. Change it with `chooseScrobble`.
-    var scrobblePlays: Bool {
-        didSet { library.setReporting(reportingOn) }
+    private(set) var scrobbleMode: ScrobbleChoice {
+        didSet { applyReporting() }
     }
 
-    /// The account's stored choice, or on if never set. The legacy `scrobblePlays` key is ignored because it was
-    /// written even when nobody chose.
-    private static func storedScrobble() -> Bool {
-        UserDefaults.standard.object(forKey: AccountPrefs.key("scrobbleChoice")) as? Bool ?? true
+    private static func storedScrobble() -> ScrobbleChoice {
+        let defaults = UserDefaults.standard
+        let key = AccountPrefs.key("scrobbleChoice")
+        let stored = defaults.object(forKey: key)
+        let mode: ScrobbleChoice
+        if let raw = stored as? String {
+            mode = ScrobbleChoice(rawValue: raw) ?? .server
+        } else if stored as? Bool == false {
+            mode = .off
+        } else if let token = (defaults.dictionary(forKey: "listenBrainzTokens") as? [String: String])?[AccountPrefs.current], !token.isEmpty {
+            mode = .listenBrainz
+        } else {
+            mode = .server
+        }
+        defaults.set(mode.rawValue, forKey: key)
+        return mode
     }
 
-    /// Stores the Scrobble plays switch as this account's choice.
-    func chooseScrobble(_ on: Bool) {
-        UserDefaults.standard.set(on, forKey: AccountPrefs.key("scrobbleChoice"))
-        scrobblePlays = on
+    func chooseScrobble(_ mode: ScrobbleChoice) {
+        UserDefaults.standard.set(mode.rawValue, forKey: AccountPrefs.key("scrobbleChoice"))
+        scrobbleMode = mode
     }
     /// Discord status for this device. Off by default.
     var discordStatus: Bool {
@@ -790,8 +815,54 @@ enum PlayerView: String { case lyrics, artwork, queue }
         }
     }
 
-    /// Whether plays and stars go to the server, before Private mode is applied.
-    private var reportingOn: Bool { !CoreMode.useSample && (CoreLogin.reportOverride || (scrobblePlays && !CoreMode.isTestRun)) }
+    private func applyReporting() {
+        let core = (library as? CoreLibraryModel)?.core
+        core?.setScrobbleMode(mode: scrobbleMode.reportingMode.coreMode)
+        library.setReporting(scrobbleMode.reportingOn)
+        listenBrainzConnected = false
+        if scrobbleMode == .listenBrainz, canUseListenBrainz, let core,
+           let token = listenBrainzTokens[AccountPrefs.current], !token.isEmpty {
+            core.setListenbrainz(token: token)
+            listenBrainzConnected = true
+        }
+    }
+
+    private(set) var listenBrainzConnected = false
+    private(set) var checkingListenBrainz = false
+
+    private var listenBrainzTokens: [String: String] {
+        get { UserDefaults.standard.dictionary(forKey: "listenBrainzTokens") as? [String: String] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: "listenBrainzTokens") }
+    }
+
+    var canUseListenBrainz: Bool {
+        !CoreMode.isTestRun && activeLogin != nil && !AccountPrefs.current.isEmpty && (library as? CoreLibraryModel)?.core != nil
+    }
+
+    func connectListenBrainz(_ token: String) {
+        guard scrobbleMode == .listenBrainz, canUseListenBrainz, !token.isEmpty, !checkingListenBrainz, !listenBrainzConnected,
+              let core = (library as? CoreLibraryModel)?.core else { return }
+        let account = AccountPrefs.current
+        checkingListenBrainz = true
+        Task { @MainActor in
+            let valid = await Task.detached(priority: .userInitiated) { core.validateListenbrainz(token: token) }.value
+            guard core === (library as? CoreLibraryModel)?.core, account == AccountPrefs.current else { return }
+            checkingListenBrainz = false
+            guard valid else {
+                showToast(L("Could not verify or save the ListenBrainz token."))
+                return
+            }
+            listenBrainzTokens[account] = token
+            applyReporting()
+        }
+    }
+
+    func disconnectListenBrainz() {
+        guard !CoreMode.isTestRun, !AccountPrefs.current.isEmpty else { return }
+        listenBrainzTokens[AccountPrefs.current] = nil
+        (library as? CoreLibraryModel)?.core?.setListenbrainz(token: nil)
+        listenBrainzConnected = false
+    }
 
     init() {
         AppTimeline.noteStart()
@@ -803,18 +874,18 @@ enum PlayerView: String { case lyrics, artwork, queue }
             self.library = library
             songs = library.allSongs
             player = SamplePlayerModel(library: library)
-            scrobblePlays = false
+            scrobbleMode = .off
             activeLogin = nil
         } else {
             let login = CoreLogin.load()
             AccountPrefs.activate(login)
             let scrobble = Self.storedScrobble()
-            let library = CoreLibraryModel(login: login, reportPlays: CoreLogin.reportOverride || (scrobble && !CoreMode.isTestRun))
+            let library = CoreLibraryModel(login: login, scrobbleMode: scrobble)
             _ = library.quality
             self.library = library
             songs = library.allSongs
             player = CorePlayerModel(library: library)
-            scrobblePlays = scrobble
+            scrobbleMode = scrobble
             activeLogin = login
             connect = login == nil ? ConnectModel(mode: .firstRun) : nil
         }
@@ -985,6 +1056,8 @@ enum PlayerView: String { case lyrics, artwork, queue }
     }
 
     private func configureSession() {
+        checkingListenBrainz = false
+        applyReporting()
         applyCrossfade()
         if outputDevice != nil { player.setOutputDevice(outputDevice) }
         applyEqualizer()
@@ -1100,6 +1173,7 @@ enum PlayerView: String { case lyrics, artwork, queue }
 
     /// Downloads and other per-account data stay on this device.
     func signOut() {
+        disconnectListenBrainz()
         LoginKeychain.delete()
         activate(nil)
         connect = ConnectModel(mode: .firstRun)
@@ -1351,14 +1425,13 @@ enum PlayerView: String { case lyrics, artwork, queue }
         syncHistory()
         activeLogin = login
         AccountPrefs.activate(login)
-        // Reading this before any write means `didSet` can't store it under the wrong account.
         let scrobble = Self.storedScrobble()
-        let next = CoreLibraryModel(login: login, reportPlays: CoreLogin.reportOverride || (scrobble && !CoreMode.isTestRun), signedIn: signedIn)
+        let next = CoreLibraryModel(login: login, scrobbleMode: scrobble, signedIn: signedIn)
         library = next
         tellHome()
         songs = next.allSongs
         player = CorePlayerModel(library: next)
-        withMutation(keyPath: \.scrobblePlays) { _scrobblePlays = scrobble }
+        withMutation(keyPath: \.scrobbleMode) { _scrobbleMode = scrobble }
         configureSession()
         sessionEpoch &+= 1
         loadDeezerChoice()

@@ -18,6 +18,7 @@ use navia_core::audio::player::{OutputPolicy, Player as CorePlayer, PlayerConfig
 use navia_core::library::StarTable;
 use navia_core::play_queue::{Edit, PlayQueue};
 use navia_core::queue_order::QueueSource;
+use navia_core::reporting::ScrobbleMode;
 
 use crate::queue_bridge::EditJob;
 use navia_core::session::attach_reporting;
@@ -364,7 +365,7 @@ fn env_flag(name: &str) -> Option<bool> {
     std::env::var_os(name).map(|v| v == "1")
 }
 
-/// Why the Scrobble switch can't be changed in this run, if it can't.
+/// Why the scrobbling destination can't be changed in this run.
 pub fn scrobble_override() -> Option<&'static str> {
     if crate::core_library::read_only_run() {
         Some(tr("Off for this read-only test run."))
@@ -409,20 +410,28 @@ impl Shell {
         if self.prefs.muted { 0.0 } else { volume_gain(self.prefs.volume) }
     }
 
-    pub fn reporting_wanted(&self) -> bool {
-        !crate::core_library::read_only_run() && env_flag("NAVIA_REPORT_PLAYS").unwrap_or(self.scrobble_setting())
+    pub fn reporting_mode(&self) -> ScrobbleMode {
+        let mode = self.scrobble_setting();
+        if crate::core_library::read_only_run() {
+            return ScrobbleMode::Off;
+        }
+        match env_flag("NAVIA_REPORT_PLAYS") {
+            Some(false) => ScrobbleMode::Off,
+            Some(true) if mode == ScrobbleMode::Off => ScrobbleMode::Server,
+            _ => mode,
+        }
     }
 
-    /// This account's Scrobble switch. The user's choice, or on if they never changed it.
-    pub fn scrobble_setting(&self) -> bool {
-        self.prefs.scrobble_choices.get(&self.order_key()).copied().unwrap_or(true)
+    pub fn scrobble_setting(&self) -> ScrobbleMode {
+        self.prefs.scrobble_mode(&self.order_key())
     }
 
-    /// Toggles scrobbling, stored as an explicit choice for this account.
-    pub fn toggle_scrobble(&mut self) {
-        let next = !self.scrobble_setting();
+    pub fn set_scrobble_mode(&mut self, mode: ScrobbleMode) {
+        if scrobble_override().is_some() {
+            return;
+        }
         let key = self.order_key();
-        self.prefs.scrobble_choices.insert(key, next);
+        self.prefs.scrobble_choices.insert(key, mode);
         self.prefs.save();
         self.apply_reporting();
     }
@@ -437,9 +446,10 @@ impl Shell {
 
     /// Applies the settings that decide what leaves the app. Call after any of them changes.
     pub fn apply_reporting(&mut self) {
-        let on = self.reporting_wanted() && !self.private_mode;
+        let mode = self.reporting_mode();
         if let Some(core) = self.core.as_ref() {
-            core.lib.set_reporting(on);
+            core.lib.set_scrobble_mode(mode);
+            core.lib.set_reporting(mode != ScrobbleMode::Off && !self.private_mode);
         }
         self.sync_discord();
     }
@@ -548,6 +558,7 @@ impl Shell {
         if self.prefs.open_account(&key) {
             self.prefs.save();
         }
+        lib.set_scrobble_mode(self.reporting_mode());
         crate::persist::set_active_account(Some(key));
         self.load_account_state();
         if self.prefs.follow_new_ids(|ids| lib.new_ids(ids.iter().map(String::as_str))) {
@@ -690,10 +701,13 @@ impl Shell {
         self.core_refresh_downloaded(cx);
         self.start_imports();
         self.private_mode = self.prefs.account().private_mode;
-        self.apply_reporting();
         // before the background starts, so a launch with the switch on never tries the server
         self.offline_switch = self.prefs.offline_accounts.contains(&lib.account_key());
         lib.set_offline(self.offline_switch);
+        if let Some(token) = self.prefs.listenbrainz_tokens.get(&lib.account_key()) {
+            lib.set_listenbrainz(token.clone());
+        }
+        self.apply_reporting();
         lib.set_background_sync(self.prefs.library_sync);
         self.refresh_downloads(cx);
         self.refresh_synced(cx);

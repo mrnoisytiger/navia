@@ -1,4 +1,4 @@
-//! Tells the server what was played.
+//! Reports plays to the account's selected destination.
 //! Navidrome only counts a play on `scrobble` with `submission=true`. Plays are stored locally first, so none are lost.
 //! Private mode blocks every report, and a track played while private is never reported.
 
@@ -14,9 +14,40 @@ use crate::client::account_id::renewed;
 use crate::client::new_ids::IdOf;
 use crate::client::{Client, PlaybackState};
 use crate::error::{Error, Result};
+use crate::library::Library;
+use crate::listenbrainz::Connection;
 
 const MIN_TRACK: Duration = Duration::from_secs(30);
 const MAX_THRESHOLD: Duration = Duration::from_secs(240);
+
+/// The account's scrobbling destination. Private mode suppresses every destination.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScrobbleMode {
+    Off,
+    #[default]
+    Server,
+    ListenBrainz,
+}
+
+impl ScrobbleMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Server => "server",
+            Self::ListenBrainz => "listenbrainz",
+        }
+    }
+
+    pub fn from_stored(value: &str) -> Option<Self> {
+        match value {
+            "off" => Some(Self::Off),
+            "server" => Some(Self::Server),
+            "listenbrainz" => Some(Self::ListenBrainz),
+            _ => None,
+        }
+    }
+}
 
 /// How much of a song must be heard before it counts as played. Saved per account.
 ///
@@ -72,6 +103,8 @@ const MAX_QUEUED: usize = 2000;
 /// Where reports go. Implemented by [`Client`], and tests use a recording fake.
 #[async_trait]
 pub trait ReportSink: Send + Sync {
+    fn reports_allowed(&self) -> bool { false }
+    fn reports_online(&self) -> bool { self.reports_allowed() }
     async fn now_playing(&self, song_id: &str) -> Result<()>;
     async fn submit(&self, song_id: &str, played_at_ms: u64) -> Result<()>;
     /// Sends a live playback state with `reportPlayback`.
@@ -95,6 +128,14 @@ pub trait ReportSink: Send + Sync {
 
 #[async_trait]
 impl ReportSink for Client {
+    fn reports_allowed(&self) -> bool {
+        self.write_policy() == crate::client::WritePolicy::Allowed
+    }
+
+    fn reports_online(&self) -> bool {
+        self.reports_allowed() && !self.is_offline()
+    }
+
     async fn playback(&self, song_id: &str, state: PlaybackState, position_ms: u64) -> Result<()> {
         self.report_playback(song_id, state, position_ms).await
     }
@@ -150,10 +191,12 @@ struct Current {
     submitted: bool,
     /// now-playing went out, once the track's audio was first heard.
     announced: bool,
+    direct_announced: bool,
 }
 
 /// Durable storage for unsent plays. Implemented by [`crate::library::Library`].
 pub trait PlayStore: Send + Sync {
+    fn library(&self) -> Option<&Library> { None }
     /// Plays already waiting, oldest first, as (seq, song id, played-at ms).
     fn load(&self) -> Vec<(i64, String, u64)>;
     /// Persists a play. Returns its sequence number.
@@ -177,6 +220,8 @@ struct Pending {
 }
 
 struct State {
+    mode: ScrobbleMode,
+    listenbrainz: Option<Connection>,
     private: bool,
     threshold: PlayThreshold,
     current: Option<Current>,
@@ -194,6 +239,8 @@ pub struct PlayReporter {
     /// the rate the server last got. held while reports go out, so they reach the server in the order things
     /// happened.
     sent_rate: tokio::sync::Mutex<Option<f64>>,
+    server_session: Mutex<Option<(String, u64)>>,
+    flushing: tokio::sync::Mutex<()>,
 }
 
 /// What the player did, for live playback reports.
@@ -354,7 +401,7 @@ pub fn play_counts(duration: Duration, heard: Duration, threshold: PlayThreshold
 
 impl PlayReporter {
     pub fn new(sink: Arc<dyn ReportSink>) -> Self {
-        Self { sink, store: None, state: Mutex::new(State { private: false, threshold: PlayThreshold::default(), current: None, queue: VecDeque::new() }), live_enabled: AtomicBool::new(false), following: AtomicBool::new(false), live: Mutex::default(), sent_rate: Default::default() }
+        Self { sink, store: None, state: Mutex::new(State { mode: ScrobbleMode::Server, listenbrainz: None, private: false, threshold: PlayThreshold::default(), current: None, queue: VecDeque::new() }), live_enabled: AtomicBool::new(false), following: AtomicBool::new(false), live: Mutex::default(), sent_rate: Default::default(), server_session: Mutex::default(), flushing: Default::default() }
     }
 
     /// Turns live playback reports on where the server has `playbackReport`.
@@ -378,12 +425,19 @@ impl PlayReporter {
     /// Tells the server this player stopped, if it was told something is playing.
     pub async fn stop_live(&self) {
         let _sending = self.sent_rate.lock().await;
-        let report = self.live.lock().expect("live reports").stop();
+        let report = self.stop_report();
         if let Some((id, state, position)) = report
             && self.live_enabled.load(AtomicOrdering::Acquire)
         {
             let _ = self.sink.playback(&id, state, position).await;
         }
+    }
+
+    fn stop_report(&self) -> Option<(String, PlaybackState, u64)> {
+        let tracked = self.live.lock().expect("live reports").stop();
+        let (id, last_position) = self.server_session.lock().expect("server session").take()?;
+        let position = tracked.filter(|(song, _, _)| song == &id).map_or(last_position, |(_, _, position)| position);
+        Some((id, PlaybackState::Stopped, position))
     }
 
     /// "Share what I'm playing". reports go on either way, their rate says whether this player shares.
@@ -426,7 +480,8 @@ impl PlayReporter {
     }
 
     fn live_now(&self) -> bool {
-        self.live_enabled.load(AtomicOrdering::Acquire) && !self.is_private()
+        let st = self.state.lock().expect("reporter state");
+        self.live_enabled.load(AtomicOrdering::Acquire) && !st.private && st.mode == ScrobbleMode::Server
     }
 
     /// sends states computed at `at`, with playing positions moved on to now.
@@ -438,7 +493,9 @@ impl PlayReporter {
             }
             let moved = if state == PlaybackState::Playing { at.elapsed().as_millis() as u64 } else { 0 };
             *sent_rate = self.sink.report_rate();
-            let _ = self.sink.playback(&id, state, position + moved).await;
+            if self.sink.playback(&id, state, position + moved).await.is_ok() {
+                *self.server_session.lock().expect("server session") = (state != PlaybackState::Stopped).then_some((id, position + moved));
+            }
         }
     }
 
@@ -446,7 +503,71 @@ impl PlayReporter {
     pub fn with_store(sink: Arc<dyn ReportSink>, store: Arc<dyn PlayStore>) -> Self {
         let queue = store.load().into_iter().map(|(seq, song_id, played_at_ms)| Pending { seq: Some(seq), song_id, played_at_ms }).collect();
         let threshold = store.play_threshold().unwrap_or_default();
-        Self { sink, store: Some(store), state: Mutex::new(State { private: false, threshold, current: None, queue }), live_enabled: AtomicBool::new(false), following: AtomicBool::new(false), live: Mutex::default(), sent_rate: Default::default() }
+        Self { sink, store: Some(store), state: Mutex::new(State { mode: ScrobbleMode::Server, listenbrainz: None, private: false, threshold, current: None, queue }), live_enabled: AtomicBool::new(false), following: AtomicBool::new(false), live: Mutex::default(), sent_rate: Default::default(), server_session: Mutex::default(), flushing: Default::default() }
+    }
+
+    pub fn scrobble_mode(&self) -> ScrobbleMode {
+        self.state.lock().expect("reporter state").mode
+    }
+
+    /// Change destinations without moving or discarding either destination's pending plays.
+    /// Pass the returned choice to [`Self::scrobble_mode_changed`] on the async runtime.
+    pub fn set_scrobble_mode(&self, mode: ScrobbleMode) -> ScrobbleMode {
+        let mut st = self.state.lock().expect("reporter state");
+        let previous = st.mode;
+        if st.mode == mode {
+            return previous;
+        }
+        st.mode = mode;
+        if mode != ScrobbleMode::ListenBrainz && let Some(direct) = &mut st.listenbrainz {
+            direct.pause();
+        }
+        if let Some(cur) = &mut st.current {
+            cur.announced = false;
+            cur.direct_announced = false;
+            cur.suppressed |= mode == ScrobbleMode::Off;
+        }
+        previous
+    }
+
+    /// Close a previously reported server session, or start one at the current position.
+    pub async fn scrobble_mode_changed(&self, previous: ScrobbleMode) {
+        let mut sent_rate = self.sent_rate.lock().await;
+        if previous == self.scrobble_mode() {
+            return;
+        }
+        if previous == ScrobbleMode::Server {
+            if let Some((id, state, position)) = self.stop_report()
+                && self.live_enabled.load(AtomicOrdering::Acquire)
+            {
+                let _ = self.sink.playback(&id, state, position).await;
+            }
+            *sent_rate = None;
+        }
+        if self.live_now() {
+            let reports = self.live.lock().expect("live reports").restart();
+            self.send(&mut sent_rate, reports, Instant::now()).await;
+        }
+    }
+
+    /// Restore a verified token from the account's settings. Disconnect discards unsent listens.
+    pub fn set_listenbrainz(&self, token: Option<String>) {
+        let Some(library) = self.store.as_ref().and_then(|s| s.library()) else { return };
+        let mut st = self.state.lock().expect("reporter state");
+        st.listenbrainz = None;
+        if let Some(cur) = &mut st.current {
+            cur.direct_announced = false;
+        }
+        if let Some(token) = token {
+            st.listenbrainz = Connection::new(&token, library.clone(), self.sink.clone());
+        } else if let Err(e) = library.retain_listens(None) {
+            tracing::warn!("couldn't clear queued listens: {e}");
+        }
+    }
+
+    /// Stop this account's requests without discarding its offline listens.
+    pub fn suspend_listenbrainz(&self) {
+        self.state.lock().expect("reporter state").listenbrainz = None;
     }
 
     /// When a play counts, for this account.
@@ -479,6 +600,9 @@ impl PlayReporter {
             let mut st = self.state.lock().expect("reporter state");
             let was = st.private;
             st.private = private;
+            if private && let Some(direct) = &mut st.listenbrainz {
+                direct.pause();
+            }
             if private && let Some(cur) = st.current.as_mut() {
                 cur.suppressed = true;
             }
@@ -498,8 +622,11 @@ impl PlayReporter {
     /// restored or loaded paused never shows as playing.
     pub async fn track_started(&self, play: TrackPlay) {
         let mut st = self.state.lock().expect("reporter state");
-        let suppressed = st.private;
-        st.current = Some(Current { play, heard: Duration::ZERO, suppressed, submitted: false, announced: false });
+        if let Some(direct) = &mut st.listenbrainz {
+            direct.stop_playing();
+        }
+        let suppressed = st.private || st.mode == ScrobbleMode::Off;
+        st.current = Some(Current { play, heard: Duration::ZERO, suppressed, submitted: false, announced: false, direct_announced: false });
     }
 
     /// Adds audio heard since the last call, and queues the play once it crosses the threshold.
@@ -507,29 +634,43 @@ impl PlayReporter {
         let (announce, submit) = {
             let mut st = self.state.lock().expect("reporter state");
             let threshold = st.threshold;
+            let mode = st.mode;
+            let ready = mode == ScrobbleMode::Server || (mode == ScrobbleMode::ListenBrainz && st.listenbrainz.is_some() && self.sink.reports_allowed());
             let Some(cur) = st.current.as_mut() else { return };
             cur.heard += heard_since_last;
             // where the server takes live states, those already tell it what plays.
-            let legacy = !self.live_enabled.load(AtomicOrdering::Acquire);
+            let legacy = mode == ScrobbleMode::Server && !self.live_enabled.load(AtomicOrdering::Acquire);
             let announce = (legacy && !cur.suppressed && !cur.announced && !heard_since_last.is_zero()).then(|| {
                 cur.announced = true;
                 cur.play.song_id.clone()
             });
-            let submit = if !cur.suppressed && !cur.submitted && play_counts(cur.play.duration, cur.heard, threshold) {
+            let submit = if ready && !cur.suppressed && !cur.submitted && play_counts(cur.play.duration, cur.heard, threshold) {
                 cur.submitted = true;
                 let song_id = cur.play.song_id.clone();
                 let played_at_ms = cur.play.started_at_ms;
-                let seq = self.store.as_ref().and_then(|s| s.add(&song_id, played_at_ms));
-                push_bounded(&mut st.queue, Pending { seq, song_id, played_at_ms });
+                if mode == ScrobbleMode::Server {
+                    let seq = self.store.as_ref().and_then(|s| s.add(&song_id, played_at_ms));
+                    push_bounded(&mut st.queue, Pending { seq, song_id, played_at_ms });
+                }
                 !st.private
             } else {
                 false
             };
+            if let State { mode: ScrobbleMode::ListenBrainz, listenbrainz: Some(direct), current: Some(cur), .. } = &mut *st {
+                if !cur.suppressed && !cur.direct_announced && !heard_since_last.is_zero() {
+                    cur.direct_announced = direct.report(&cur.play.song_id, None);
+                }
+                if submit {
+                    direct.report(&cur.play.song_id, Some(cur.play.started_at_ms));
+                }
+            }
             (announce, submit)
         };
         if let Some(song_id) = announce {
             // a lost now-playing report isn't worth retrying
-            let _ = self.sink.now_playing(&song_id).await;
+            if self.scrobble_mode() == ScrobbleMode::Server && !self.is_private() {
+                let _ = self.sink.now_playing(&song_id).await;
+            }
         }
         if submit {
             let _ = self.flush().await;
@@ -538,7 +679,11 @@ impl PlayReporter {
 
     /// The current track ended or was replaced.
     pub fn track_ended(&self) {
-        self.state.lock().expect("reporter state").current = None;
+        let mut st = self.state.lock().expect("reporter state");
+        st.current = None;
+        if let Some(direct) = &mut st.listenbrainz {
+            direct.stop_playing();
+        }
     }
 
     /// plays stored meanwhile by something else, as when an older set of this account was joined.
@@ -554,11 +699,13 @@ impl PlayReporter {
     /// Tries to send queued plays, stopping at the first failure so order is kept.
     /// Does nothing in private mode.
     pub async fn flush(&self) -> Result<()> {
+        self.flush_listenbrainz();
+        let _sending = self.flushing.lock().await;
         self.take_stored();
         loop {
             let next = {
                 let st = self.state.lock().expect("reporter state");
-                if st.private {
+                if st.private || st.mode != ScrobbleMode::Server {
                     return Ok(());
                 }
                 st.queue.front().map(|p| (p.seq, p.song_id.clone(), p.played_at_ms))
@@ -574,6 +721,13 @@ impl PlayReporter {
                 Err(e @ Error::Subsonic { .. }) if !e.is_auth_failure() => self.forget(seq),
                 Err(e) => return Err(e),
             }
+        }
+    }
+
+    /// Wake only the direct-report worker. Call within the app's async runtime.
+    pub fn flush_listenbrainz(&self) {
+        if let State { mode: ScrobbleMode::ListenBrainz, private: false, listenbrainz: Some(direct), .. } = &mut *self.state.lock().expect("reporter state") {
+            direct.flush();
         }
     }
 

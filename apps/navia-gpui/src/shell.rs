@@ -440,6 +440,8 @@ pub struct Shell {
     pub info_copied: Option<(SharedString, Instant)>,
     /// The password couldn't be saved, so Settings says it will be asked for again.
     pub keyring_note: bool,
+    pub listenbrainz_token: String,
+    pub listenbrainz_busy: bool,
     pub deezer: crate::deezer_choice::DeezerChoice,
     /// This account's Autoplay mode, read when the account attaches.
     pub autoplay_mode: navia_core::engine::AutoplayMode,
@@ -966,6 +968,8 @@ impl Shell {
             info_links: 0,
             info_copied: None,
             keyring_note: false,
+            listenbrainz_token: String::new(),
+            listenbrainz_busy: false,
             deezer: Default::default(),
             autoplay_mode: Default::default(),
             downloads_view: Default::default(),
@@ -1196,6 +1200,8 @@ impl Shell {
 
     /// Clears everything shown for the signed-in account, back to an empty, opening app.
     pub fn reset_account_view(&mut self, cx: &mut Context<Self>) {
+        self.listenbrainz_token = String::new();
+        self.listenbrainz_busy = false;
         self.library = None;
         self.songs = Arc::default();
         self.search_keys = Arc::default();

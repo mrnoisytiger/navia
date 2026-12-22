@@ -27,6 +27,7 @@ pub enum TextTarget {
     DiscordAddress,
     /// A new friend's Discord id and name, and the Lanyard address, in Settings.
     FriendId,
+    ListenBrainzToken,
     FriendName,
     LanyardAddress,
     EqPresetName,
@@ -1086,6 +1087,7 @@ impl Shell {
             TextTarget::AccentHex => self.controls.hex_text.clone(),
             TextTarget::DiscordAddress => self.prefs.discord_public_address.clone(),
             TextTarget::FriendId => self.listen.draft_id.clone(),
+            TextTarget::ListenBrainzToken => self.listenbrainz_token.clone(),
             TextTarget::FriendName => self.listen.draft_name.clone(),
             TextTarget::LanyardAddress => self.prefs.lanyard_address.clone(),
             TextTarget::EqPresetName => self.eq_ui.preset_name.clone(),
@@ -1114,6 +1116,10 @@ impl Shell {
             TextTarget::DiscordAddress => {
                 self.prefs.discord_public_address = value;
                 self.prefs.save();
+                cx.notify();
+            }
+            TextTarget::ListenBrainzToken => {
+                self.listenbrainz_token = value;
                 cx.notify();
             }
             TextTarget::FriendId => {
@@ -1184,6 +1190,10 @@ impl Shell {
         match self.controls.text.clone() {
             Some(TextTarget::EqPresetName) => {
                 self.eq_commit_preset(cx);
+                true
+            }
+            Some(TextTarget::ListenBrainzToken) => {
+                self.submit_listenbrainz(cx);
                 true
             }
             Some(TextTarget::FriendId | TextTarget::FriendName) => {

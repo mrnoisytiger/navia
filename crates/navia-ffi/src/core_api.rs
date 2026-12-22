@@ -48,6 +48,33 @@ pub struct CoreOptions {
     pub test_run: bool,
 }
 
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrobbleMode {
+    Off,
+    Server,
+    ListenBrainz,
+}
+
+impl From<ScrobbleMode> for navia_core::reporting::ScrobbleMode {
+    fn from(mode: ScrobbleMode) -> Self {
+        match mode {
+            ScrobbleMode::Off => Self::Off,
+            ScrobbleMode::Server => Self::Server,
+            ScrobbleMode::ListenBrainz => Self::ListenBrainz,
+        }
+    }
+}
+
+impl From<navia_core::reporting::ScrobbleMode> for ScrobbleMode {
+    fn from(mode: navia_core::reporting::ScrobbleMode) -> Self {
+        match mode {
+            navia_core::reporting::ScrobbleMode::Off => Self::Off,
+            navia_core::reporting::ScrobbleMode::Server => Self::Server,
+            navia_core::reporting::ScrobbleMode::ListenBrainz => Self::ListenBrainz,
+        }
+    }
+}
+
 /// One part of the artist page, in page order.
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReleaseSection {
@@ -1510,6 +1537,7 @@ impl NaviaCore {
     /// Stops all background work before leaving this server: sync, the refresh schedule and in-flight downloads.
     /// Finished downloads stay on disk.
     pub fn shutdown(&self) {
+        self.reporter.suspend_listenbrainz();
         self.release_spotify();
         self.sync_ping.lock().unwrap().take();
         self.background.lock().unwrap().take();
@@ -1924,6 +1952,43 @@ impl NaviaCore {
         self.report_plays.store(on, Ordering::SeqCst);
         self.client.set_write_policy(if on { WritePolicy::Allowed } else { WritePolicy::ReadOnly });
         self.set_private_mode(self.private_mode.load(Ordering::SeqCst));
+    }
+
+    pub fn set_listenbrainz(&self, token: Option<String>) {
+        let enabled = token.is_some();
+        self.reporter.set_listenbrainz(token);
+        if enabled && !self.quiet() {
+            let _guard = self.rt.enter();
+            self.reporter.flush_listenbrainz();
+        }
+    }
+
+    pub fn scrobble_mode(&self) -> ScrobbleMode {
+        self.reporter.scrobble_mode().into()
+    }
+
+    pub fn set_scrobble_mode(&self, mode: ScrobbleMode) {
+        let previous = self.reporter.set_scrobble_mode(mode.into());
+        let reporter = self.reporter.clone();
+        self.rt.spawn(async move { reporter.scrobble_mode_changed(previous).await; });
+        if self.quiet() {
+            return;
+        }
+        match mode {
+            ScrobbleMode::ListenBrainz => {
+                let _guard = self.rt.enter();
+                self.reporter.flush_listenbrainz();
+            }
+            ScrobbleMode::Server => {
+                let reporter = self.reporter.clone();
+                self.rt.spawn(async move { let _ = reporter.flush().await; });
+            }
+            ScrobbleMode::Off => {}
+        }
+    }
+
+    pub fn validate_listenbrainz(&self, token: String) -> bool {
+        self.rt.block_on(navia_core::listenbrainz::validate(&token))
     }
 
     /// Get Info for a song by server id. None when it isn't in the library. The playing file's details come from

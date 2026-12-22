@@ -9,7 +9,7 @@ use crate::focus::FocusStop;
 use gpui::{AnyElement, Context, Hsla, MouseButton, SharedString, Window, div, px, relative};
 use navia_core::audio::player::Player as CorePlayer;
 use navia_core::quality::{Codec, Leveling, Quality, QualityControl, offered_codecs};
-use navia_core::reporting::PlayThreshold;
+use navia_core::reporting::{PlayThreshold, ScrobbleMode};
 
 use crate::color::{ACCENT_PRESETS, hex_to_hue, hue_to_hex, is_hex, parse_hex};
 use crate::eq_model::OUTPUT_DEFAULT;
@@ -1114,16 +1114,22 @@ impl Shell {
         });
         let address_row = self.discord_address_row(discord_reason, cx);
         let scrobble_forced = crate::core_player::scrobble_override();
-        let report_on = scrobble_forced.map_or(self.scrobble_setting(), |_| self.reporting_wanted());
-        let scrobble = switch(&t, "scrobble", report_on, scrobble_forced.is_none(), cx, |this, cx| {
-            this.toggle_scrobble();
-            cx.notify();
-        }).into_any_element();
-        let scrobble_hint: SharedString = match scrobble_forced {
-            Some(why) => why.into(),
-            None if self.private_mode => tr("Sends plays to the server, which forwards them to whichever services it has set up. Off while Private mode is on.").into(),
-            None => tr("Sends plays to the server, which forwards them to whichever services it has set up.").into(),
-        };
+        let scrobble_mode = self.reporting_mode();
+        let scrobble_options = Rc::new(vec![
+            SelectOption::new(ScrobbleMode::Off.as_str(), tr("Off")),
+            SelectOption::new(ScrobbleMode::Server.as_str(), tr("Server")),
+            SelectOption::new(ScrobbleMode::ListenBrainz.as_str(), tr("ListenBrainz")),
+        ]);
+        let scrobble_row = SettingRow::gated(&t, tr("Scrobble plays"), Some(tr("Choose where Navia sends your listens.").into()), scrobble_forced, |enabled| {
+            if !enabled {
+                return crate::ui_controls::disabled_select_pill(&t, scrobble_options.iter().find(|o| o.value.as_ref() == scrobble_mode.as_str()).map_or(SharedString::default(), |o| o.label.clone()), SETTINGS_PILL_MIN_W);
+            }
+            self.select_pill("scrobble", scrobble_mode.as_str(), scrobble_options, tr("Choose"), Some(SETTINGS_PILL_MIN_W), |this, value, cx| {
+                let Some(mode) = ScrobbleMode::from_stored(value.as_ref()) else { return };
+                this.set_scrobble_mode(mode);
+                cx.notify();
+            }, cx)
+        }).terms(&[n_("Off"), n_("Server"), n_("ListenBrainz")]);
         let (count_row, cap_row) = self.render_play_threshold(cx);
         let mut rows = vec![SettingRow::new(&t, tr("Private Mode"), Some(tr("Plays aren't counted or sent to scrobbling, others on the server can't see what you're playing, and Discord status is hidden.").into()), false, Some(private))];
         // sharing needs the server's now playing.
@@ -1135,10 +1141,70 @@ impl Shell {
         rows.push(discord_art);
         rows.push(covers_from);
         rows.extend(address_row);
-        rows.push(SettingRow::new(&t, tr("Scrobble plays"), Some(scrobble_hint), false, Some(scrobble)));
+        rows.push(scrobble_row);
+        if scrobble_mode == ScrobbleMode::ListenBrainz && let Some(core) = &self.core {
+            let connected = self.prefs.listenbrainz_tokens.contains_key(core.lib.data_key());
+            let enabled = !self.listenbrainz_busy && (connected || !self.listenbrainz_token.trim().is_empty());
+            let label = if connected { tr("Disconnect") } else { tr("Connect") };
+            let button = settings_button(&t, "listenbrainz-action", label, enabled)
+                .when(enabled, |d| d.stop(&t).on_click(cx.listener(|this, _, _, cx| this.submit_listenbrainz(cx))));
+            let field = (!connected).then(|| self.settings_field(TextTarget::ListenBrainzToken, "listenbrainz-token", tr("User token"), SETTINGS_PILL_MIN_W, !self.listenbrainz_busy, cx));
+            let controls = div().flex().flex_row().flex_wrap().items_center().justify_end().gap(t.s(SETTINGS_BUTTONS_GAP)).children(field).child(button);
+            rows.push(SettingRow::new(&t, tr("ListenBrainz"), None, false, Some(controls.into_any_element())));
+        }
         rows.push(count_row);
         rows.push(cap_row);
         settings_card(&t, &self.settings_words(), tr("Connections"), rows)
+    }
+
+    pub fn forget_listenbrainz(&mut self, key: &str) {
+        if self.prefs.listenbrainz_tokens.remove(key).is_some() {
+            self.prefs.save();
+            if let Some(core) = self.core.as_ref().filter(|c| c.lib.data_key() == key) {
+                core.lib.reporter.set_listenbrainz(None);
+            }
+        }
+    }
+
+    pub fn submit_listenbrainz(&mut self, cx: &mut Context<Self>) {
+        if self.reporting_mode() != ScrobbleMode::ListenBrainz {
+            return;
+        }
+        let Some(core) = &self.core else { return };
+        let lib = core.lib.clone();
+        if self.prefs.listenbrainz_tokens.contains_key(lib.data_key()) {
+            self.forget_listenbrainz(lib.data_key());
+            cx.notify();
+            return;
+        }
+        let token = self.listenbrainz_token.trim().to_owned();
+        if self.listenbrainz_busy || token.is_empty() {
+            return;
+        }
+        self.controls.text = None;
+        self.listenbrainz_busy = true;
+        let generation = self.core_generation;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let verified = cx.background_spawn(async move { lib.validate_listenbrainz(&token).then_some(token) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if generation != this.core_generation {
+                    return;
+                }
+                this.listenbrainz_busy = false;
+                let Some(core) = &this.core else { return };
+                if let Some(token) = verified {
+                    this.prefs.listenbrainz_tokens.insert(core.lib.data_key().to_owned(), token.clone());
+                    this.prefs.save();
+                    core.lib.set_listenbrainz(token);
+                    this.listenbrainz_token = String::new();
+                } else {
+                    this.show_toast(tr("Could not verify or save the ListenBrainz token."), cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// dimmed while scrobbling is off or Private mode is on, not by a developer override.
@@ -1148,7 +1214,7 @@ impl Shell {
         let reason: Option<&'static str> = match threshold {
             None => Some(tr("Needs a connection to the server.")),
             Some(_) if self.private_mode => Some(tr("Paused while Private mode is on.")),
-            Some(_) if !self.scrobble_setting() => Some(tr("Used while Scrobble plays is on.")),
+            Some(_) if self.scrobble_setting() == ScrobbleMode::Off => Some(tr("Used while Scrobble plays is on.")),
             Some(_) => None,
         };
         let current = threshold.unwrap_or_default();

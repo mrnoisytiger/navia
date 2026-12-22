@@ -317,8 +317,8 @@ struct SettingsPage: View {
     private var scrobbleHint: String {
         if CoreLogin.reportOverride { return "On because NAVIA_REPORT_PLAYS=1 is set." }
         if CoreMode.useSample { return "Off with sample data." }
-        if shell.player.privateMode { return L("Sends plays to the server, which forwards them to whichever services it has set up. Paused while Private mode is on.") }
-        return shell.scrobblePlays ? L("Sends plays to the server, which forwards them to whichever services it has set up. Favorites also reach the server while this is on.") : L("Sends plays to the server, which forwards them to whichever services it has set up. While it's off, favorites stay on this device too.")
+        if shell.player.privateMode { return L("Paused while Private mode is on.") }
+        return L("Choose where Navia sends your listens.")
     }
 
     private var canChangeServer: Bool { shell.activeLogin?.isDeveloperOverride == false }
@@ -368,12 +368,20 @@ struct SettingsPage: View {
                             width: T.settingsChoiceW) { shell.discordCoversFrom = $0 }
             }
             DiscordAddressRow(shell: shell, blocked: discordReason)
-            SettingsRow(label: L("Scrobble plays"), hint: scrobbleHint, dim: scrobbleLocked) {
-                ToggleSwitch(isOn: Binding(get: { shell.scrobblePlays || CoreLogin.reportOverride }, set: { shell.chooseScrobble($0) }), accent: theme.accent, label: L("Scrobble plays"))
+            SettingsRow(label: L("Scrobble plays"), hint: scrobbleHint, dim: scrobbleLocked,
+                        keywords: [L("Off"), L("Server"), L("ListenBrainz")].joined(separator: " ")) {
+                GlassSelect(shell: shell, label: L("Scrobble plays"), value: shell.scrobbleMode.reportingMode.rawValue,
+                            options: [SelectOption(value: ScrobbleChoice.off.rawValue, label: L("Off")),
+                                      SelectOption(value: ScrobbleChoice.server.rawValue, label: L("Server")),
+                                      SelectOption(value: ScrobbleChoice.listenBrainz.rawValue, label: L("ListenBrainz"))],
+                            width: T.settingsChoiceW) { value in
+                    if let mode = ScrobbleChoice(rawValue: value) { shell.chooseScrobble(mode) }
+                }
                     .disabled(scrobbleLocked)
                     .opacity(scrobbleLocked ? T.disabledOpacity : 1)
             }
             playThresholdRows(shell.library.playThreshold)
+            if shell.scrobbleMode == .listenBrainz, shell.canUseListenBrainz { ListenBrainzRow(shell: shell) }
         }
     }
 
@@ -426,7 +434,7 @@ struct SettingsPage: View {
     private func playThresholdReason(_ settings: PlayThresholdSettings?) -> String? {
         if settings == nil { return L("Needs a connection to the server.") }
         if shell.player.privateMode { return L("Paused while Private mode is on.") }
-        if !shell.scrobblePlays { return L("Used while Scrobble plays is on.") }
+        if shell.scrobbleMode == .off { return L("Used while Scrobble plays is on.") }
         return nil
     }
 
@@ -446,6 +454,34 @@ struct SettingsPage: View {
         }
         GatedSettingsRow(label: L("Or after 4 minutes"), hint: L("Long songs also count once you've heard 4 minutes of them."), blocked: reason) { _ in
             ToggleSwitch(isOn: Binding(get: { cap }, set: { settings?.setCap($0) }), accent: theme.accent, label: L("Or after 4 minutes"))
+        }
+    }
+}
+
+private struct ListenBrainzRow: View {
+    let shell: ShellModel
+    @State private var token = ""
+
+    private var trimmed: String { token.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func connect() {
+        shell.connectListenBrainz(trimmed)
+        token = ""
+    }
+
+    var body: some View {
+        SettingsRow(label: L("ListenBrainz"), hint: nil, keywords: L("User token")) {
+            if shell.listenBrainzConnected {
+                ActionButton(title: L("Disconnect"), compact: true, action: shell.disconnectListenBrainz)
+            } else {
+                HStack(spacing: T.settingsButtonsGap) {
+                    PillTextField(placeholder: L("User token"), text: $token, accent: shell.theme.accent,
+                                  width: T.settingsChoiceW, secure: true, onSubmit: connect)
+                        .disabled(shell.checkingListenBrainz)
+                    ActionButton(title: L("Connect"), compact: true, enabled: !trimmed.isEmpty && !shell.checkingListenBrainz,
+                                 busy: shell.checkingListenBrainz, action: connect)
+                }
+            }
         }
     }
 }

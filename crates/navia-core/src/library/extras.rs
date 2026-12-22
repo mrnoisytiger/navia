@@ -328,6 +328,33 @@ impl Library {
 
     // ---- unsent plays -------------------------------------------------------------------
 
+    pub(crate) fn queue_listen(&self, destination: &[u8], payload: &str) -> Result<()> {
+        self.write(|tx| {
+            tx.execute("INSERT INTO listenbrainz_queue (destination, payload) VALUES (?1, ?2)", params![destination, payload])?;
+            tx.execute("DELETE FROM listenbrainz_queue WHERE seq <= ?1 - ?2", params![tx.last_insert_rowid(), MAX_UNSENT_PLAYS])?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn next_listen(&self, destination: &[u8]) -> Result<Option<(i64, String)>> {
+        self.read(|c| Ok(c.query_row("SELECT seq, payload FROM listenbrainz_queue WHERE destination = ?1 ORDER BY seq LIMIT 1",
+            [destination], |r| Ok((r.get(0)?, r.get(1)?))).optional()?))
+    }
+
+    pub(crate) fn remove_listen(&self, seq: i64) -> Result<()> {
+        self.write(|tx| {
+            tx.execute("DELETE FROM listenbrainz_queue WHERE seq = ?1", [seq])?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn retain_listens(&self, destination: Option<&[u8]>) -> Result<()> {
+        self.write(|tx| {
+            tx.execute("DELETE FROM listenbrainz_queue WHERE destination IS NOT ?1", [destination])?;
+            Ok(())
+        })
+    }
+
     pub fn unsent_plays(&self) -> Result<Vec<UnsentPlay>> {
         self.read(|c| {
             let mut st = c.prepare_cached("SELECT seq, song_id, played_at_ms FROM unsent_play ORDER BY seq")?;
@@ -456,6 +483,10 @@ mod tests {
 }
 
 impl crate::reporting::PlayStore for Library {
+    fn library(&self) -> Option<&Library> {
+        Some(self)
+    }
+
     fn load(&self) -> Vec<(i64, String, u64)> {
         self.unsent_plays()
             .map(|rows| rows.into_iter().map(|p| (p.seq, p.song_id, p.played_at_ms)).collect())

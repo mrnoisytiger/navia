@@ -62,7 +62,7 @@ pub fn staged_settings(folder: &Path, platform: Platform, store: &Value) -> Opti
         return None;
     }
     let key = staged.get("account")?.as_str()?;
-    let file = staged.get("file")?;
+    let file = SettingsFile::from_root(staged.get("file")?.as_object()?.clone()).ok()?.root;
     let mac = platform == Platform::Mac;
     let empty = Map::new();
     let map = |v: Option<&Value>| v.and_then(Value::as_object).cloned();
@@ -120,7 +120,7 @@ pub fn finish(folder: &Path, account_key: &str, db: &Library, now_ms: i64) -> Op
     if staged.get("account")?.as_str()? != account_key || !staged.get("settings_done")?.as_bool()? {
         return None;
     }
-    let file = SettingsFile { root: staged.get("file")?.as_object()?.clone(), newer: false };
+    let file = SettingsFile::from_root(staged.get("file")?.as_object()?.clone()).ok()?;
     let empty = Map::new();
     let account = file.account().unwrap_or(&empty);
     let mut done = Finished { complete: true, two_way: false };

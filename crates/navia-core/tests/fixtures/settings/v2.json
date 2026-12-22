@@ -1,0 +1,265 @@
+{
+  "format": "navia-settings",
+  "version": 2,
+  "app": {
+    "version": "0.5.0",
+    "platform": "mac",
+    "package": "dmg"
+  },
+  "exported_at": "2026-12-19T10:00:00.000Z",
+  "settings": {
+    "appearance.accent": "#e879a6",
+    "appearance.accent_follows_system": false,
+    "appearance.interface_size": 110,
+    "appearance.top_navigation": "always",
+    "appearance.artist_banners": false,
+    "appearance.motion_covers": true,
+    "appearance.language": "fr",
+    "appearance.translucency_mac": false,
+    "sidebar.width": 260.5,
+    "player.side_width": 500.0,
+    "player.position": "bar",
+    "player.time_remaining": true,
+    "player.full_screen_video": true,
+    "player.full_screen_video_tall": true,
+    "lyrics.effects": true,
+    "lyrics.sweep": "all",
+    "lyrics.blur": false,
+    "lyrics.backing_vocals_line": false,
+    "lyrics.layer": "translation:fr",
+    "playback.between_songs": "mix",
+    "playback.crossfade_seconds": 9,
+    "playback.shuffle_style": "standard",
+    "playback.smart_shuffle": true,
+    "playback.match_sample_rate": false,
+    "playback.output_device": {
+      "id": "coreaudio:usb",
+      "name": "USB Audio",
+      "platform": "mac"
+    },
+    "mini_player.when_put_away": true,
+    "mini_player.shows": "album",
+    "discord.status": true,
+    "discord.public_address": "https://music.example.org",
+    "discord.covers_from": "server",
+    "sharing.listening": true,
+    "sharing.listeners_control": true,
+    "friends.list": [
+      {
+        "id": "123456789012345678",
+        "name": "Sam"
+      }
+    ],
+    "friends.address": "https://lanyard.example.org",
+    "library.background_sync": false,
+    "library.album_layout": "split",
+    "library.artist_layout": "split",
+    "library.playlist_layout": "list",
+    "updates.check": false,
+    "startup.open_at_login": true,
+    "island.shown": true,
+    "island.glow": true,
+    "island.lyrics": false,
+    "island.full_screen": "hover",
+    "island.display": "one:4F2A|Studio Display",
+    "island.covers_menus": false,
+    "shortcuts.mac": {
+      "playPause": "ctrl+alt+49"
+    }
+  },
+  "equalizer": {
+    "enabled": true,
+    "outputs": [
+      {
+        "id": "default",
+        "name": "",
+        "platform": "mac",
+        "profile": {
+          "mode": "parametric",
+          "preset": "Flat",
+          "parametricPreset": "",
+          "gains": [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],
+          "filters": [
+            {
+              "id": 1,
+              "freq": 100.0,
+              "gain": 3.0,
+              "q": 1.0
+            }
+          ],
+          "preamp": -2.0,
+          "limiter": true,
+          "headphone": "HD 600",
+          "balance": 0.0,
+          "mono": false,
+          "crossfeed": true,
+          "crossfeedAmount": 40.0,
+          "compressor": true,
+          "compressorPreset": "medium",
+          "reverb": true,
+          "reverbPreset": "hall",
+          "reverbMix": 30.0
+        }
+      }
+    ],
+    "custom": [
+      {
+        "name": "Car",
+        "mode": "graphic",
+        "gains": [1.0,1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],
+        "filters": null
+      }
+    ],
+    "headphones": [
+      {
+        "name": "HD 600",
+        "group": "Loaded AutoEQ profiles",
+        "preamp": -6.4,
+        "filters": [
+          {
+            "kind": "pk",
+            "freq": 105.0,
+            "gain": -1.5,
+            "q": 0.7
+          }
+        ]
+      }
+    ]
+  },
+  "account": {
+    "server": "https://music.example.org",
+    "username": "sam",
+    "settings": {
+      "playback.autoplay": false,
+      "privacy.private_mode": true,
+      "reporting.scrobble": "listenbrainz",
+      "tables.song_columns": ["artist","album","genre"],
+      "tables.album_columns": ["plays"],
+      "playback.autoplay_mode": "server",
+      "recommendations.outside_sources": true,
+      "quality.streaming": {
+        "format": "transcode",
+        "codec": "mp3",
+        "kbps": 320
+      },
+      "quality.metered": {
+        "format": "transcode",
+        "codec": "aac",
+        "kbps": 128
+      },
+      "quality.download": {
+        "format": "original"
+      },
+      "quality.download_on_metered": true,
+      "quality.leveling": "album",
+      "cache.song_limit": 5000000000,
+      "reporting.play_threshold": {
+        "percent": 75,
+        "or_four_minutes": false
+      }
+    },
+    "items": {
+      "list_sorts": {
+        "p1": "added:asc",
+        "liked": "title:desc",
+        "gone": "title:asc"
+      },
+      "sidebar_order": ["p2","gone","p1"],
+      "sidebar_pins": {
+        "pinned": ["p2"],
+        "unpinned": ["gone"]
+      }
+    },
+    "links": {
+      "profile": {
+        "service": "spotify",
+        "id": "sam",
+        "name": "Sam",
+        "picture": null
+      },
+      "playlists": [
+        {
+          "playlist_id": "p1",
+          "service": "spotify",
+          "source_id": "src1",
+          "name": "Road",
+          "owner_name": "Sam",
+          "owner_picture": null,
+          "profile_id": "sam",
+          "updated_ms": 1800000000000,
+          "sync": true,
+          "two_way": true,
+          "tracks": ["r1","r2"],
+          "base": [
+            {
+              "remote": "r1",
+              "song": "s1",
+              "title": "One",
+              "artists": "A",
+              "album": "Al",
+              "duration_ms": 200000,
+              "isrc": null,
+              "hidden": false
+            },
+            {
+              "remote": "r2",
+              "song": "gone",
+              "title": "Two",
+              "artists": "B",
+              "album": "Al",
+              "duration_ms": null,
+              "isrc": null,
+              "hidden": false
+            }
+          ]
+        }
+      ],
+      "liked_mode": "two_way",
+      "liked_base": [
+        ["r1","s1"],
+        ["r9",null]
+      ]
+    },
+    "autoplay": {
+      "play_log": {
+        "columns": ["song_id","artist_id","session","started_ms","ended_ms","heard_ms","duration_ms","ended","origin","mode"],
+        "rows": [
+          ["s1","ar-A",4,1800000000000,1800000200000,200000,200000,"finished","user",null],
+          ["s2","ar-B",4,1800000200000,1800000205000,5000,200000,"skipped","autoplay","navia"],
+          ["gone","ar-Z",4,1800000300000,1800000400000,100000,200000,"finished","user",null]
+        ]
+      },
+      "song_stats": {
+        "columns": ["song_id","completions","early_skips","late_skips","last_completed_ms","last_early_skip_ms"],
+        "rows": [
+          ["s1",12,0,1,1800000200000,null]
+        ]
+      },
+      "artist_stats": {
+        "columns": ["artist_id","completions","early_skips","late_skips"],
+        "rows": [
+          ["ar-A",12,0,1]
+        ]
+      },
+      "shown": {
+        "columns": ["song_id","lead","shown_ms","mode"],
+        "rows": [
+          ["s2","s1",1800000100000,"navia"]
+        ]
+      },
+      "passed": {
+        "columns": ["song_id","at_ms"],
+        "rows": [
+          ["s2",1800000150000]
+        ]
+      },
+      "not_recommended": {
+        "columns": ["kind","id","name","artist","added_at"],
+        "rows": [
+          ["song","s2","Two","B",1800000000000],
+          ["artist","ar-Z","Z","",1800000000001]
+        ]
+      }
+    }
+  }
+}

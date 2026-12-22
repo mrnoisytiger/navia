@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use navia_core::reporting::ScrobbleMode;
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -223,9 +224,11 @@ pub struct Prefs {
     /// Shuffle style, Fewer Repeats by default or Standard.
     pub shuffle_style: navia_core::queue_order::ShuffleStyle,
     pub smart_shuffle: bool,
-    /// Scrobbling choices by account (`Library::account_key`). A missing entry means on. Private
-    /// mode overrides it. The legacy `scrobble` field is ignored because it never reflected a choice.
-    pub scrobble_choices: std::collections::HashMap<String, bool>,
+    /// Per-account destinations; missing means Server. Private mode overrides reporting.
+    pub scrobble_choices: std::collections::HashMap<String, ScrobbleMode>,
+    /// Parsed choices need saving by the startup migration pass.
+    scrobble_choices_changed: bool,
+    pub listenbrainz_tokens: std::collections::HashMap<String, String>,
     /// accounts with the offline switch on.
     pub offline_accounts: std::collections::BTreeSet<String>,
     /// Discord status. Off until the user turns it on. Private mode overrides it.
@@ -347,7 +350,7 @@ pub enum DiscordArt {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { accounts: Default::default(), active: NO_ACCOUNT.to_string(), app_wide: None, mode: PlayerMode::Dock, view: DockView::Artwork, sidebar_open: true, zoom: 100, zoom_rebased: false, accent: crate::color::DEFAULT_ACCENT, accent_system: false, volume: 80.0, muted: false, translucent: None, system_title_bar: false, dock_width: crate::theme::size::DOCK_W, sidebar_width: crate::theme::size::SIDEBAR_W, share_listening: false, listeners_control: false, spotify_friends: Vec::new(), lanyard_address: String::new(), lyric_blur: true, lyric_effects: true, lyric_sweep: LyricSweep::All, lyric_sweep_migrated: false, backing_vocals_line: true, lyric_layer: None, lyric_layer_last: None, between_songs: BetweenSongs::Gapless, crossfade_s: 6, output_device: None, sidebar_orders: Default::default(), sidebar_pins: Default::default(), shuffle_style: Default::default(), smart_shuffle: false, scrobble_choices: Default::default(), offline_accounts: Default::default(), discord_status: false, discord_art: DiscordArt::MatchPublic, discord_public_address: String::new(), discord_covers_from: Default::default(), library_sync: true, language: None, mini_size: None, mini_at: None, mini_hint_seen: false, last_station: None, spotify_asked: Default::default(), mini_on_minimize: false, mini_line: MiniLine::Lyrics, global_keys: Default::default(), top_nav: TopNav::Auto, top_nav_chosen: false, close_to_tray: true, check_updates: true, album_split: false, artist_split: false, time_remaining: false, artist_art: true, album_art: true, expanded_video: true, expanded_video_tall: false }
+        Self { accounts: Default::default(), active: NO_ACCOUNT.to_string(), app_wide: None, mode: PlayerMode::Dock, view: DockView::Artwork, sidebar_open: true, zoom: 100, zoom_rebased: false, accent: crate::color::DEFAULT_ACCENT, accent_system: false, volume: 80.0, muted: false, translucent: None, system_title_bar: false, dock_width: crate::theme::size::DOCK_W, sidebar_width: crate::theme::size::SIDEBAR_W, share_listening: false, listeners_control: false, spotify_friends: Vec::new(), lanyard_address: String::new(), lyric_blur: true, lyric_effects: true, lyric_sweep: LyricSweep::All, lyric_sweep_migrated: false, backing_vocals_line: true, lyric_layer: None, lyric_layer_last: None, between_songs: BetweenSongs::Gapless, crossfade_s: 6, output_device: None, sidebar_orders: Default::default(), sidebar_pins: Default::default(), shuffle_style: Default::default(), smart_shuffle: false, scrobble_choices: Default::default(), scrobble_choices_changed: false, listenbrainz_tokens: Default::default(), offline_accounts: Default::default(), discord_status: false, discord_art: DiscordArt::MatchPublic, discord_public_address: String::new(), discord_covers_from: Default::default(), library_sync: true, language: None, mini_size: None, mini_at: None, mini_hint_seen: false, last_station: None, spotify_asked: Default::default(), mini_on_minimize: false, mini_line: MiniLine::Lyrics, global_keys: Default::default(), top_nav: TopNav::Auto, top_nav_chosen: false, close_to_tray: true, check_updates: true, album_split: false, artist_split: false, time_remaining: false, artist_art: true, album_art: true, expanded_video: true, expanded_video_tall: false }
     }
 }
 
@@ -529,6 +532,10 @@ impl Prefs {
         self.accounts.entry(self.active.clone()).or_default()
     }
 
+    pub fn scrobble_mode(&self, key: &str) -> ScrobbleMode {
+        self.scrobble_choices.get(key).copied().unwrap_or_default()
+    }
+
     /// `key` is open now, an account's or [`NO_ACCOUNT`]. true when it took over settings worth saving.
     pub fn open_account(&mut self, key: &str) -> bool {
         self.active = key.to_string();
@@ -555,7 +562,7 @@ impl Prefs {
     /// the one-time changes to settings from older versions. true when something wants saving.
     pub fn migrate(&mut self) -> bool {
         let used = used_accounts(self);
-        self.migrate_lyric_sweep() | self.migrate_zoom() | self.migrate_accounts(&used)
+        std::mem::take(&mut self.scrobble_choices_changed) | self.migrate_lyric_sweep() | self.migrate_zoom() | self.migrate_accounts(&used)
     }
 
     fn migrate_lyric_sweep(&mut self) -> bool {
@@ -691,9 +698,25 @@ impl Prefs {
             prefs.crossfade_s = (n as u32).clamp(1, 12);
         }
         prefs.output_device = value.get("output_device").and_then(Value::as_str).map(str::to_string);
-        if let Some(map) = value.get("scrobble_choices").and_then(Value::as_object) {
-            prefs.scrobble_choices = map.iter().filter_map(|(k, v)| v.as_bool().map(|b| (k.clone(), b))).collect();
+        if let Some(map) = value.get("listenbrainz_tokens").and_then(Value::as_object) {
+            prefs.listenbrainz_tokens = map.iter().filter_map(|(k, v)| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| (k.clone(), s.to_owned()))).collect();
         }
+        if let Some(map) = value.get("scrobble_choices").and_then(Value::as_object) {
+            prefs.scrobble_choices = map.iter().filter_map(|(k, v)| {
+                let mode = match v {
+                    Value::String(s) => ScrobbleMode::from_stored(s).unwrap_or_default(),
+                    Value::Bool(false) => ScrobbleMode::Off,
+                    Value::Bool(true) if prefs.listenbrainz_tokens.contains_key(k) => ScrobbleMode::ListenBrainz,
+                    Value::Bool(true) => ScrobbleMode::Server,
+                    _ => return None,
+                };
+                Some((k.clone(), mode))
+            }).collect();
+        }
+        for key in prefs.listenbrainz_tokens.keys() {
+            prefs.scrobble_choices.entry(key.clone()).or_insert(ScrobbleMode::ListenBrainz);
+        }
+        prefs.scrobble_choices_changed = value.get("scrobble_choices").map_or(!prefs.scrobble_choices.is_empty(), |stored| stored != &json!(prefs.scrobble_choices));
         if let Some(list) = value.get("offline_accounts").and_then(Value::as_array) {
             prefs.offline_accounts = list.iter().filter_map(Value::as_str).map(str::to_string).collect();
         }
@@ -818,6 +841,7 @@ impl Prefs {
             "crossfade_s": self.crossfade_s,
             "output_device": self.output_device,
             "scrobble_choices": self.scrobble_choices,
+            "listenbrainz_tokens": self.listenbrainz_tokens,
             "offline_accounts": self.offline_accounts,
             "discord_status": self.discord_status,
             "discord_art": if self.discord_art == DiscordArt::Default { "default" } else { "public" },
@@ -873,6 +897,52 @@ fn used_accounts(prefs: &Prefs) -> Vec<String> {
 #[cfg(test)]
 mod migration_tests {
     use super::*;
+
+    #[test]
+    fn old_scrobble_choices_keep_the_accounts_destination_and_token() {
+        let mut prefs = Prefs::from_json(&json!({
+            "accounts": {}, "zoom_rebased": true, "lyric_sweep_migrated": true,
+            "scrobble": false,
+            "scrobble_choices": {"off": false, "server": true, "direct": true, "off_with_token": false},
+            "listenbrainz_tokens": {"direct": " token-a ", "missing": "token-b", "off_with_token": "token-c", "empty": " "},
+        }));
+        assert_eq!(prefs.scrobble_mode("off"), ScrobbleMode::Off);
+        assert_eq!(prefs.scrobble_mode("server"), ScrobbleMode::Server);
+        assert_eq!(prefs.scrobble_mode("direct"), ScrobbleMode::ListenBrainz);
+        assert_eq!(prefs.scrobble_mode("missing"), ScrobbleMode::ListenBrainz);
+        assert_eq!(prefs.scrobble_mode("off_with_token"), ScrobbleMode::Off);
+        assert_eq!(prefs.scrobble_mode("empty"), ScrobbleMode::Server);
+        assert_eq!(prefs.scrobble_mode("new"), ScrobbleMode::Server);
+        assert_eq!(prefs.listenbrainz_tokens["direct"], "token-a");
+        assert_eq!(prefs.listenbrainz_tokens["off_with_token"], "token-c");
+        assert!(!prefs.listenbrainz_tokens.contains_key("empty"));
+        assert!(prefs.migrate());
+        assert!(!prefs.migrate());
+        let saved = prefs.to_json();
+        assert_eq!(saved["scrobble_choices"], json!({"off": "off", "server": "server", "direct": "listenbrainz", "missing": "listenbrainz", "off_with_token": "off"}));
+        let restored = Prefs::from_json(&saved);
+        assert_eq!(restored.scrobble_choices, prefs.scrobble_choices);
+        assert_eq!(restored.listenbrainz_tokens, prefs.listenbrainz_tokens);
+        assert!(!restored.scrobble_choices_changed);
+    }
+
+    #[test]
+    fn explicit_scrobble_modes_override_tokens_and_round_trip() {
+        for (mode, stored) in [(ScrobbleMode::Off, "off"), (ScrobbleMode::Server, "server"), (ScrobbleMode::ListenBrainz, "listenbrainz")] {
+            for token in ["test-token", ""] {
+                let prefs = Prefs::from_json(&json!({"scrobble_choices": {"a": stored}, "listenbrainz_tokens": {"a": token}}));
+                assert_eq!(prefs.scrobble_mode("a"), mode);
+                assert!(!prefs.scrobble_choices_changed);
+                assert_eq!(prefs.to_json()["scrobble_choices"]["a"], stored);
+                let restored = Prefs::from_json(&prefs.to_json());
+                assert_eq!(restored.scrobble_choices, prefs.scrobble_choices);
+                assert_eq!(restored.listenbrainz_tokens, prefs.listenbrainz_tokens);
+            }
+        }
+        let prefs = Prefs::from_json(&json!({}));
+        assert_eq!(prefs.scrobble_mode("new"), ScrobbleMode::Server);
+        assert!(!prefs.scrobble_choices_changed);
+    }
 
     #[test]
     fn saving_never_waits_and_the_newest_state_ends_on_the_disk() {

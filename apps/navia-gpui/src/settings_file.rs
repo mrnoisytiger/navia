@@ -268,6 +268,7 @@ impl Shell {
 mod tests {
     use super::*;
     use navia_core::library::{Library, LibraryConfig};
+    use navia_core::reporting::ScrobbleMode;
 
     const SERVER: &str = "https://music.example.org";
 
@@ -289,7 +290,7 @@ mod tests {
         let mut prefs = Prefs::default();
         prefs.open_account("0af9");
         prefs.account_mut().autoplay = false;
-        prefs.scrobble_choices.insert("0af9".into(), false);
+        prefs.scrobble_choices.insert("0af9".into(), ScrobbleMode::Off);
         prefs.sidebar_orders.insert("0af9".into(), vec![]);
         prefs.sidebar_pins.entry("0af9".into()).or_default();
         let file = prefs.to_json();
@@ -307,11 +308,35 @@ mod tests {
     }
 
     #[test]
+    fn listenbrainz_tokens_stay_in_local_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut prefs = Prefs::default();
+        let key = crate::account::account_key(SERVER, "sam");
+        prefs.scrobble_choices.insert(key.clone(), ScrobbleMode::Server);
+        prefs.scrobble_choices.insert("other".into(), ScrobbleMode::Off);
+        prefs.listenbrainz_tokens.insert(key.clone(), "local-test-token".into());
+        prefs.listenbrainz_tokens.insert("other".into(), "other-test-token".into());
+        let local = store(&prefs, &EqState::default(), OpenAtLogin::Off);
+        let mut restored = Prefs::from_json(&local);
+        assert_eq!(restored.scrobble_choices, prefs.scrobble_choices);
+        assert_eq!(restored.listenbrainz_tokens, prefs.listenbrainz_tokens);
+        restored.listenbrainz_tokens.remove(&key);
+        let again = Prefs::from_json(&restored.to_json());
+        assert!(!again.listenbrainz_tokens.contains_key(&key));
+        assert_eq!(again.listenbrainz_tokens["other"], "other-test-token");
+        let exported = transfer::export(&library(dir.path()), &app(&local, dir.path()), 0).unwrap().text();
+        assert!(!exported.contains("listenbrainz_tokens") && !exported.contains("-test-token"));
+    }
+
+    #[test]
     fn the_registrys_defaults_are_this_apps() {
         let dir = tempfile::tempdir().unwrap();
         let db = library(dir.path());
         let mut prefs = Prefs::default();
         prefs.migrate();
+        let key = crate::account::account_key(SERVER, "sam");
+        assert_eq!(prefs.scrobble_mode(&key), ScrobbleMode::Server);
+        prefs.scrobble_choices.insert(key, ScrobbleMode::Server);
         let ours = store(&prefs, &EqState::default(), OpenAtLogin::Off);
         let exported = |store: &Value| serde_json::from_str::<Value>(&transfer::export(&db, &app(store, dir.path()), 0).unwrap().text()).unwrap();
         assert_eq!(exported(&ours)["settings"], exported(&json!({}))["settings"]);
@@ -333,6 +358,7 @@ mod tests {
         prefs.zoom = 95;
         prefs.top_nav = crate::persist::TopNav::Always;
         prefs.top_nav_chosen = true;
+        prefs.scrobble_choices.insert(key.clone(), ScrobbleMode::ListenBrainz);
         prefs.open_account(&key);
         prefs.account_mut().private_mode = true;
         prefs.account_mut().song_columns = [false, true, true, false, true];
@@ -345,6 +371,8 @@ mod tests {
         // a new install, its own one-time changes not made yet.
         let mut here = Prefs::default();
         here.volume = 12.0;
+        here.scrobble_choices.insert(key.clone(), ScrobbleMode::Off);
+        here.listenbrainz_tokens.insert(key.clone(), "local-test-token".into());
         let before = store(&here, &EqState::default(), OpenAtLogin::Off);
         assert!(staged(to.path(), &here, &EqState::default(), OpenAtLogin::Off).is_none());
         transfer::stage(&file, &library(to.path()), &app(&before, to.path()), 0).unwrap();
@@ -353,6 +381,8 @@ mod tests {
         got.prefs.open_account(&key);
         assert_eq!((got.prefs.zoom, got.prefs.lyric_sweep, got.prefs.top_nav), (95, crate::persist::LyricSweep::All, crate::persist::TopNav::Always));
         assert_eq!(got.prefs.account(), prefs.account());
+        assert_eq!(got.prefs.scrobble_mode(&key), ScrobbleMode::ListenBrainz);
+        assert_eq!(got.prefs.listenbrainz_tokens, here.listenbrainz_tokens);
         assert_eq!(got.prefs.volume, 12.0, "the volume stays this computer's");
         assert!(got.eq.enabled && got.eq.profile().preamp == -4.0);
         assert_eq!(got.login, OpenAtLogin::Hidden);

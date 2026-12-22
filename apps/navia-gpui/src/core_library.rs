@@ -27,7 +27,7 @@ use navia_core::downloads::DownloadManager;
 use navia_core::library::{AlbumSort, Library as CoreDb, LibraryConfig, SongOrder, StarTable};
 use navia_core::queue_sync::QueueSync;
 use navia_core::similar_artists;
-use navia_core::reporting::PlayReporter;
+use navia_core::reporting::{PlayReporter, ScrobbleMode};
 use tokio::runtime::Runtime;
 
 use crate::core_player::CoreEvent;
@@ -861,12 +861,38 @@ impl CoreLibrary {
 
     pub fn set_reporting(&self, on: bool) {
         let reporter = self.reporter.clone();
-        let quiet = !on || !self.writes_allowed;
-        self.rt.spawn(async move { reporter.set_private(quiet).await });
+        let quiet = !on || self.scrobble_mode() == ScrobbleMode::Off || !self.writes_allowed;
+        self.rt.spawn(async move {
+            reporter.set_private(quiet).await;
+            if !quiet {
+                let _ = reporter.flush().await;
+            }
+        });
+    }
+
+    pub fn set_scrobble_mode(&self, mode: ScrobbleMode) {
+        let previous = self.reporter.set_scrobble_mode(mode);
+        let reporter = self.reporter.clone();
+        self.rt.spawn(async move { reporter.scrobble_mode_changed(previous).await; });
+    }
+
+    pub fn scrobble_mode(&self) -> ScrobbleMode {
+        self.reporter.scrobble_mode()
+    }
+
+    pub fn validate_listenbrainz(&self, token: &str) -> bool {
+        self.rt.block_on(navia_core::listenbrainz::validate(token))
+    }
+
+    pub fn set_listenbrainz(&self, token: String) {
+        self.reporter.set_listenbrainz(Some(token));
+        let _guard = self.rt.enter();
+        self.reporter.flush_listenbrainz();
     }
 
     /// Stops everything running for this account so another can start. Downloads on disk stay.
     pub fn close(&self) {
+        self.reporter.suspend_listenbrainz();
         for task in self.tasks.lock().unwrap().drain(..) {
             task.abort();
         }

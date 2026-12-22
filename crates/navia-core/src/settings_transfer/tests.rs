@@ -15,7 +15,7 @@ use crate::library::not_recommended::NotRecommendedKind;
 const SERVER: &str = "https://music.example.org";
 const NOW: i64 = 1_800_100_000_000;
 const T0: i64 = 1_800_000_000_000;
-const SAMPLE: &str = include_str!("../../tests/fixtures/settings/v1.json");
+const SAMPLE: &str = include_str!("../../tests/fixtures/settings/v2.json");
 
 fn key() -> String {
     account_key(SERVER, "sam")
@@ -128,27 +128,77 @@ fn every_released_files_settings_still_arrive() {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/settings");
     let samples = std::fs::read_dir(&folder).unwrap().count() as u64;
     assert_eq!(samples, registry::VERSION, "each version keeps one sample file");
-    for platform in [Platform::Mac, Platform::Linux, Platform::Windows] {
-        let mut home = Home::new(platform, json!({}));
-        home.db.set_meta("spotify_liked_mode", None).unwrap();
-        let done = home.import(&SettingsFile::parse(SAMPLE).unwrap());
-        assert_eq!(done, Finished { complete: true, two_way: true });
-        let out = home.export();
-        let (sent, got) = (sample(), &out.root);
-        for (key, value) in sent["settings"].as_object().unwrap() {
-            // this output was never seen here.
-            if key != OUTPUT_KEY {
-                assert_eq!(got["settings"].get(key), Some(value), "{key} on {platform:?}");
+    for version in 1..=registry::VERSION {
+        let text = std::fs::read_to_string(folder.join(format!("v{version}.json"))).unwrap();
+        let file = SettingsFile::parse(&text).unwrap();
+        assert_eq!(file.root["version"], version);
+        for platform in [Platform::Mac, Platform::Linux, Platform::Windows] {
+            let mut home = Home::new(platform, json!({}));
+            home.db.set_meta("spotify_liked_mode", None).unwrap();
+            let done = home.import(&file);
+            assert_eq!(done, Finished { complete: true, two_way: true });
+            let out = home.export();
+            let (sent, got) = (&file.root, &out.root);
+            assert_eq!(got["version"], registry::VERSION);
+            for (key, value) in sent["settings"].as_object().unwrap() {
+                // this output was never seen here.
+                if key != OUTPUT_KEY {
+                    assert_eq!(got["settings"].get(key), Some(value), "{key} on {platform:?}, version {version}");
+                }
             }
+            assert_eq!(got["account"]["settings"], sent["account"]["settings"], "{platform:?}, version {version}");
+            assert_eq!(got["account"]["items"], json!({"list_sorts": {"p1": "added:asc", "liked": "title:desc"}, "sidebar_order": ["p2", "p1"], "sidebar_pins": {"pinned": ["p2"], "unpinned": []}}));
+            assert_eq!(got["equalizer"]["custom"], sent["equalizer"]["custom"]);
+            assert_eq!(got["equalizer"]["headphones"][0]["name"], "HD 600");
+            let profile = &got["equalizer"]["outputs"][0]["profile"];
+            assert_eq!((&profile["compressorPreset"], &profile["reverbPreset"], &profile["preamp"]), (&json!("medium"), &json!("hall"), &json!(-2.0)));
+            assert_eq!(got["account"]["links"]["profile"], sent["account"]["links"]["profile"]);
+            assert_eq!((&got["account"]["links"]["liked_mode"], &got["account"]["links"]["liked_base"]), (&json!("two_way"), &json!([])), "both ways starts with nothing agreed");
         }
-        assert_eq!(got["account"]["settings"], sent["account"]["settings"], "{platform:?}");
-        assert_eq!(got["account"]["items"], json!({"list_sorts": {"p1": "added:asc", "liked": "title:desc"}, "sidebar_order": ["p2", "p1"], "sidebar_pins": {"pinned": ["p2"], "unpinned": []}}));
-        assert_eq!(got["equalizer"]["custom"], sent["equalizer"]["custom"]);
-        assert_eq!(got["equalizer"]["headphones"][0]["name"], "HD 600");
-        let profile = &got["equalizer"]["outputs"][0]["profile"];
-        assert_eq!((&profile["compressorPreset"], &profile["reverbPreset"], &profile["preamp"]), (&json!("medium"), &json!("hall"), &json!(-2.0)));
-        assert_eq!(got["account"]["links"]["profile"], sent["account"]["links"]["profile"]);
-        assert_eq!((&got["account"]["links"]["liked_mode"], &got["account"]["links"]["liked_base"]), (&json!("two_way"), &json!([])), "both ways starts with nothing agreed");
+    }
+}
+
+#[test]
+fn old_scrobbling_exports_import_without_a_token_dependent_choice() {
+    let k = key();
+    for (enabled, choice) in [(false, "off"), (true, "server")] {
+        let mut old: Value = serde_json::from_str(include_str!("../../tests/fixtures/settings/v1.json")).unwrap();
+        old["account"]["settings"]["reporting.scrobble"] = json!(enabled);
+        let file = parse(&old);
+        assert_eq!(account_settings(&file)["reporting.scrobble"], choice);
+        for platform in [Platform::Mac, Platform::Linux, Platform::Windows] {
+            let tokens = json!({"listenBrainzTokens": {&k: "mac-token"}, "listenbrainz_tokens": {&k: "desktop-token"}});
+            let mut home = Home::new(platform, tokens.clone());
+            home.import(&file);
+            let slot = find("reporting.scrobble").unwrap().slot(platform).unwrap().name.replace("{account}", &k);
+            assert_eq!(values::stored(&home.store, &slot), Some(&json!(choice)));
+            assert_eq!(home.store["listenBrainzTokens"], tokens["listenBrainzTokens"]);
+            assert_eq!(home.store["listenbrainz_tokens"], tokens["listenbrainz_tokens"]);
+            let out = home.export();
+            assert_eq!(out.root["version"], 2);
+            assert_eq!(account_settings(&out)["reporting.scrobble"], choice);
+            assert!(!out.text().contains("-token"));
+        }
+    }
+}
+
+#[test]
+fn all_scrobbling_choices_round_trip_in_the_same_app_slots() {
+    let k = key();
+    for choice in ["off", "server", "listenbrainz"] {
+        let mut file = sample();
+        file["account"]["settings"]["reporting.scrobble"] = json!(choice);
+        for platform in [Platform::Mac, Platform::Linux, Platform::Windows] {
+            let mut home = Home::new(platform, json!({}));
+            home.import(&parse(&file));
+            let slot = if platform == Platform::Mac { format!("account.{k}.scrobbleChoice") } else { format!("scrobble_choices/{k}") };
+            assert_eq!(values::stored(&home.store, &slot), Some(&json!(choice)));
+            assert_eq!(account_settings(&home.export())["reporting.scrobble"], choice);
+        }
+    }
+    let setting = find("reporting.scrobble").unwrap();
+    for invalid in [json!(false), json!(true), Value::Null, json!(1), json!("on"), json!("ListenBrainz")] {
+        assert_eq!(setting.kind.clean(&invalid), None, "{invalid}");
     }
 }
 
@@ -158,6 +208,7 @@ fn a_file_goes_from_the_mac_to_the_desktop_app_and_back_unchanged() {
     mac.import(&SettingsFile::parse(SAMPLE).unwrap());
     assert_eq!(mac.store["outputPolicy"], "device");
     assert_eq!(mac.store[format!("account.{}.privateMode", key())], true);
+    assert_eq!(mac.store[format!("account.{}.scrobbleChoice", key())], "listenbrainz");
     let first = mac.export();
     assert_eq!(settings(&first)["island.full_screen"], "hover");
 
@@ -165,7 +216,7 @@ fn a_file_goes_from_the_mac_to_the_desktop_app_and_back_unchanged() {
     linux.import(&parse(&Value::Object(first.root.clone())));
     let k = key();
     assert_eq!(linux.store["accounts"][&k]["private_mode"], true);
-    assert_eq!(linux.store["scrobble_choices"][&k], false);
+    assert_eq!(linux.store["scrobble_choices"][&k], "listenbrainz");
     assert_eq!(linux.store["accounts"][&k]["list_sorts"], json!({"p1": "added:asc", "liked": "title:desc"}));
     assert_eq!(linux.store["top_nav_chosen"], true);
     assert_eq!(linux.store["translucency_choice"], true, "the Mac's translucency isn't the desktop's");
@@ -208,6 +259,7 @@ fn no_secret_reaches_the_file() {
             "discordPublicAddress": format!("https://music.example.org?token={SECRET}"), "discord_public_address": format!("https://music.example.org?token={SECRET}"),
             "spotifyFriends": [{"id": "123456789012345678", "token": SECRET}], "spotify_friends": [{"id": "123456789012345678", "token": SECRET}],
             "accounts": {&k: {"password": SECRET, "list_sorts": {"p1": SECRET}}}, format!("account.{k}.password"): SECRET, format!("account.{k}.localStars"): {SECRET: true},
+            "listenBrainzTokens": {&k: SECRET}, "listenbrainz_tokens": {&k: SECRET},
         });
         let home = Home::new(platform, store);
         for (key, _) in META_INTERNAL.iter().filter(|(k, _)| !k.ends_with('*') && !["import_linked_profile", "spotify_liked_mode", "account_id"].contains(k)) {
@@ -231,6 +283,7 @@ fn a_fresh_app_exports_its_defaults_so_an_import_sets_them() {
     let file = fresh.export();
     assert_eq!(settings(&file)["appearance.accent"], "#5a93f5");
     assert_eq!(account_settings(&file)["recommendations.outside_sources"], Value::Null, "nobody chose yet");
+    assert_eq!(account_settings(&file)["reporting.scrobble"], "server");
     assert_eq!(file.root["account"]["items"], json!({"list_sorts": {}, "sidebar_order": [], "sidebar_pins": {"pinned": [], "unpinned": []}}));
     let mut home = Home::new(Platform::Linux, json!({"accent": "#FF0000", "mode": "bar", "accounts": {&k: {"autoplay": false, "list_sorts": {"p1": "title:asc"}}}, "sidebar_orders": {&k: ["p2", "p1"]}, "sidebar_pins": {&k: {"pinned": ["p2"], "unpinned": ["p1"]}}}));
     home.is_account(ID);
@@ -240,6 +293,7 @@ fn a_fresh_app_exports_its_defaults_so_an_import_sets_them() {
     assert_eq!((&home.store["accent"], &home.store["mode"], &home.store["accounts"][&k]["autoplay"]), (&json!("#5a93f5"), &json!("dock"), &json!(true)));
     assert_eq!(home.db.meta("quality.leveling").unwrap().as_deref(), Some("off"));
     assert_eq!(home.db.meta("deezer_recommendations").unwrap(), None, "so it asks here as well");
+    assert_eq!(home.store["scrobble_choices"][&k], "server");
     assert_eq!((&home.store["accounts"][&k]["list_sorts"], &home.store["sidebar_orders"][&k], &home.store["sidebar_pins"][&k]), (&json!({}), &json!([]), &json!({"pinned": [], "unpinned": []})), "never arranged there, so not here");
 }
 
@@ -340,7 +394,7 @@ fn another_accounts_file_brings_settings_only_even_where_playlists_are_shared() 
     let stays = json!({
         "share_listening": false, "listeners_control": false, "discord_status": false, "discord_public_address": "https://alex.example.org",
         "spotify_friends": [{"id": "999999999999999999"}], "lanyard_address": "",
-        "scrobble_choices": {&here: true}, "sidebar_orders": {&here: ["p1"]}, "sidebar_pins": {&here: {"pinned": ["p1"], "unpinned": []}},
+        "scrobble_choices": {&here: "server"}, "sidebar_orders": {&here: ["p1"]}, "sidebar_pins": {&here: {"pinned": ["p1"], "unpinned": []}},
     });
     let mut store = stays.clone();
     store["accent"] = json!("#ff0000");
@@ -427,6 +481,102 @@ fn nothing_changes_until_the_restart_and_then_only_once() {
     for entry in std::fs::read_dir(folder).unwrap().map(|e| e.unwrap()).filter(|e| e.path().extension().is_some_and(|e| e == "json")) {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(entry.metadata().unwrap().permissions().mode() & 0o777, 0o600, "{:?}", entry.path());
+    }
+}
+
+#[test]
+fn a_saved_v1_pending_import_migrates_scrobbling_before_app_settings() {
+    let k = key();
+    for (enabled, choice) in [(false, "off"), (true, "server")] {
+        let mut file: Value = serde_json::from_str(include_str!("../../tests/fixtures/settings/v1.json")).unwrap();
+        file["account"]["settings"]["reporting.scrobble"] = json!(enabled);
+        let text = json!({"account": &k, "username": "sam", "settings_done": false, "file": file}).to_string();
+        for platform in [Platform::Mac, Platform::Linux, Platform::Windows] {
+            let slot = if platform == Platform::Mac { format!("account.{k}.scrobbleChoice") } else { format!("scrobble_choices/{k}") };
+            for has_token in [false, true] {
+                let mut store = json!({"listenBrainzTokens": {}, "listenbrainz_tokens": {}});
+                if has_token {
+                    store["listenBrainzTokens"][&k] = json!("mac-token");
+                    store["listenbrainz_tokens"][&k] = json!("desktop-token");
+                }
+                put(&mut store, &slot, json!("listenbrainz"));
+                let mut home = Home::new(platform, store.clone());
+                let path = home.dir.path().join("pending-import.json");
+                std::fs::write(&path, &text).unwrap();
+                assert_eq!(finish(home.dir.path(), &k, &home.db, NOW), None);
+                let writes = staged_settings(home.dir.path(), platform, &home.store).unwrap();
+                assert!(writes.contains(&(slot.clone(), json!(choice))), "{platform:?}, enabled {enabled}, token {has_token}: {writes:?}");
+                assert_eq!(home.store, store, "reading does not change app settings");
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "reading does not rewrite the pending file");
+                assert_eq!(home.db.meta("quality.leveling").unwrap(), None);
+                for (name, value) in writes {
+                    put(&mut home.store, &name, value);
+                }
+                assert_eq!(values::stored(&home.store, &slot), Some(&json!(choice)));
+                assert_eq!(home.store["listenBrainzTokens"], store["listenBrainzTokens"]);
+                assert_eq!(home.store["listenbrainz_tokens"], store["listenbrainz_tokens"]);
+                staged_settings_done(home.dir.path()).unwrap();
+                assert_eq!(finish(home.dir.path(), &k, &home.db, NOW), Some(Finished { complete: true, two_way: true }));
+                assert!(!path.exists());
+                assert_eq!(home.db.meta("quality.leveling").unwrap().as_deref(), Some("album"));
+                assert_eq!(account_settings(&home.export())["reporting.scrobble"], choice);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_saved_v2_pending_import_does_not_convert_scrobbling_again() {
+    let k = key();
+    for value in [json!("off"), json!("server"), json!("listenbrainz"), json!(false), json!(true)] {
+        let mut file = sample();
+        file["account"]["settings"]["reporting.scrobble"] = value.clone();
+        let text = json!({"account": &k, "username": "sam", "settings_done": false, "file": file}).to_string();
+        for platform in [Platform::Mac, Platform::Linux, Platform::Windows] {
+            let slot = if platform == Platform::Mac { format!("account.{k}.scrobbleChoice") } else { format!("scrobble_choices/{k}") };
+            let mut store = json!({"listenBrainzTokens": {&k: "mac-token"}, "listenbrainz_tokens": {&k: "desktop-token"}});
+            put(&mut store, &slot, json!("listenbrainz"));
+            let mut home = Home::new(platform, store.clone());
+            let path = home.dir.path().join("pending-import.json");
+            std::fs::write(&path, &text).unwrap();
+            let writes = staged_settings(home.dir.path(), platform, &home.store).unwrap();
+            assert_eq!(writes.iter().find(|(name, _)| name == &slot).map(|(_, value)| value), value.as_str().map(|_| &value));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            assert_eq!(home.store, store);
+            for (name, value) in writes {
+                put(&mut home.store, &name, value);
+            }
+            assert_eq!(values::stored(&home.store, &slot), Some(&json!(value.as_str().unwrap_or("listenbrainz"))));
+            assert_eq!(home.store["listenBrainzTokens"], store["listenBrainzTokens"]);
+            assert_eq!(home.store["listenbrainz_tokens"], store["listenbrainz_tokens"]);
+        }
+    }
+}
+
+#[test]
+fn an_invalid_saved_settings_file_is_not_applied_or_deleted() {
+    let k = key();
+    let home = Home::new(Platform::Linux, json!({"accent": "#ff0000"}));
+    let path = home.dir.path().join("pending-import.json");
+    let files = [
+        json!({}),
+        json!([]),
+        json!({"format": "other", "version": 1, "settings": {}}),
+        json!({"format": "navia-settings", "settings": {}}),
+        json!({"format": "navia-settings", "version": 0, "settings": {}}),
+        json!({"format": "navia-settings", "version": "1", "settings": {}}),
+        json!({"format": "navia-settings", "version": 1, "settings": []}),
+    ];
+    for file in files {
+        for settings_done in [false, true] {
+            let text = json!({"account": &k, "username": "sam", "settings_done": settings_done, "file": file}).to_string();
+            std::fs::write(&path, &text).unwrap();
+            assert_eq!(staged_settings(home.dir.path(), Platform::Linux, &home.store), None);
+            assert_eq!(finish(home.dir.path(), &k, &home.db, NOW), None);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            assert_eq!(home.store, json!({"accent": "#ff0000"}));
+            assert_eq!(home.db.meta("quality.leveling").unwrap(), None);
+        }
     }
 }
 
@@ -685,6 +835,7 @@ fn every_table_is_exported_or_internal() {
 
 #[test]
 fn the_registry_holds_together() {
+    assert_eq!(migrate::STEPS.len() as u64, registry::VERSION - 1, "each version change needs a migration step");
     let mut keys = BTreeSet::new();
     for s in SETTINGS {
         assert!(keys.insert(s.key), "{} is there twice", s.key);

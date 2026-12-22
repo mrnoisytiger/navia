@@ -372,6 +372,7 @@ struct PillTextField: View {
     var width: CGFloat? = nil
     var height: CGFloat = T.controlH
     var invalid = false
+    var secure = false
     var font: Font = .navia(T.textMD)
     var onSubmit: () -> Void = {}
     var onEscape: () -> Void = {}
@@ -388,7 +389,14 @@ struct PillTextField: View {
     var body: some View {
         HStack(spacing: T.px(9)) {
             if let leading { leading.foregroundStyle(T.t2.color) }
-            TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(T.t3.color))
+            Group {
+                let prompt = Text(placeholder).foregroundStyle(T.t3.color)
+                if secure {
+                    SecureField(placeholder, text: $text, prompt: prompt)
+                } else {
+                    TextField("", text: $text, prompt: prompt)
+                }
+            }
                 .textFieldStyle(.plain)
                 .font(font)
                 .focused($focused)
