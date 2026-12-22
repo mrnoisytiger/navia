@@ -3,6 +3,7 @@
 //! output stays bit-exact. apps keep the drawing, the controls and where the JSON is stored.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use serde_json::{Map, Value, json};
 
@@ -134,7 +135,7 @@ pub const BUILT_IN_PRESETS: [BuiltIn; 10] = [
     BuiltIn { name: n_("Spoken Word"), gains: [-4.0, -3.0, -1.0, 1.0, 3.0, 3.5, 3.0, 1.5, -1.0, -3.0] },
 ];
 
-/// models with invented curves, for `NAVIA_SAMPLE` runs only. real runs load AutoEQ files.
+/// models with invented curves, for `NAVIA_SAMPLE` runs only.
 pub fn sample_headphones() -> Vec<Headphone> {
     let row = |name: &str, group: &str, g: [f32; 10]| Headphone { name: name.to_string(), group: group.to_string(), correction: Correction::Bands(g) };
     vec![
@@ -343,6 +344,16 @@ pub fn parse_autoeq(name: &str, text: &str) -> Result<Headphone, AutoEqError> {
     Ok(Headphone { name: name.to_string(), group: LOADED_GROUP.to_string(), correction: Correction::Filters { preamp, filters } })
 }
 
+// Keep the recommended order and parse only the chosen model's filters.
+static AUTOEQ: LazyLock<Vec<(&str, &str)>> = LazyLock::new(|| {
+    let (_, profiles) = include_str!("autoeq.txt").split_once("\n\n---\n\n").unwrap();
+    profiles.split("\n\n").map(|entry| entry.split_once('\n').unwrap()).collect()
+});
+
+pub fn autoeq_models() -> impl Iterator<Item = &'static str> {
+    AUTOEQ.iter().map(|&(name, _)| name)
+}
+
 /// the name to show for an imported file. `HD 600 ParametricEQ.txt` becomes `HD 600`.
 pub fn headphone_name_from_path(path: &std::path::Path) -> String {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -356,7 +367,7 @@ pub struct EqState {
     pub output: String,
     pub profiles: HashMap<String, EqProfile>,
     pub custom: Vec<CustomPreset>,
-    /// AutoEQ profiles the user loaded from files.
+    /// AutoEQ profiles loaded from the catalog or files.
     pub headphones: Vec<Headphone>,
     pub next_id: u64,
     /// every output seen here, by id, so a settings file can name the ones unplugged now.
@@ -461,6 +472,16 @@ impl EqState {
     /// the saved profile for an output, or a flat one, without creating anything.
     pub fn profile_for(&self, output: &str) -> EqProfile {
         self.profiles.get(output).cloned().unwrap_or_else(|| flat_profile(&mut 0))
+    }
+
+    /// Keep the chosen filters with the settings, even if the catalog changes.
+    pub fn select_headphone(&mut self, name: &str, sample: bool) {
+        if !sample && !name.is_empty() && !self.headphones.iter().any(|h| h.name == name) {
+            let Some((_, text)) = AUTOEQ.iter().find(|(model, _)| *model == name) else { return };
+            let Ok(headphone) = parse_autoeq(name, text) else { return };
+            self.headphones.push(headphone);
+        }
+        self.profile().headphone = name.to_string();
     }
 
     /// the headphone correction a profile names: a loaded AutoEQ profile, or in sample runs one of the samples.
@@ -772,6 +793,37 @@ mod tests {
     #[test]
     fn profile_name_from_path() {
         assert_eq!(headphone_name_from_path(std::path::Path::new("/tmp/HD 600 ParametricEQ.txt")), "HD 600");
+    }
+
+    #[test]
+    fn autoeq_catalog_has_complete_filters() {
+        assert!(autoeq_models().count() > 6000);
+        for &(name, text) in AUTOEQ.iter() {
+            let Correction::Filters { preamp, filters } = parse_autoeq(name, text).unwrap().correction else { panic!("{name}") };
+            assert!(preamp.is_finite());
+            assert_eq!(filters.len(), text.lines().count() - 1, "{name}");
+            assert!(filters.iter().all(|f| f.freq.is_finite() && f.freq > 0.0 && f.gain.is_finite() && f.q.is_finite() && f.q > 0.0), "{name}");
+        }
+    }
+
+    #[test]
+    fn autoeq_selection_keeps_loaded_curves() {
+        let name = "Sennheiser HD 600";
+        let mut s = EqState::default();
+        s.enabled = true;
+        s.profile().mode = EqMode::Parametric;
+        s.select_headphone(name, false);
+        let mut s = EqState::from_json_text(&s.to_json().to_string());
+        let plan = s.plan_for(OUTPUT_DEFAULT, false).unwrap();
+        assert_eq!(plan.bands.len(), s.profile().filters.len() + 10);
+        assert_eq!(plan.preamp_db, -6.3);
+        assert_eq!(plan.bands[s.profile().filters.len()].freq_hz, 105.0);
+        s.select_headphone("", false);
+        assert!(s.profile().headphone.is_empty());
+        let imported = parse_autoeq(name, "Filter 1: ON PK Fc 900 Hz Gain 1 dB Q 1").unwrap();
+        s.headphones[0] = imported.clone();
+        s.select_headphone(name, false);
+        assert_eq!(s.headphones, vec![imported]);
     }
 
     #[test]

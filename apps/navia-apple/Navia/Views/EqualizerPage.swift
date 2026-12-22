@@ -382,21 +382,29 @@ struct EqualizerPage: View {
 
     private var headphoneHint: String {
         if let importError { return importError }
-        if sampleMode && state.headphones.isEmpty { return "Sample list with invented curves, or load an AutoEQ ParametricEQ.txt file." }
-        return state.headphones.isEmpty ? L("Load an AutoEQ ParametricEQ.txt file. AutoEQ publishes one for most headphones.") : L("Choose a loaded AutoEQ profile, or load another ParametricEQ.txt file.")
+        if sampleMode { return L("Sample list with invented curves, or load an AutoEQ ParametricEQ.txt file.") }
+        return L("Search AutoEQ by brand or model, or load a ParametricEQ.txt file.")
     }
+
+    private static let autoeqOptions = eqAutoeqModels().map { SelectOption(value: $0, label: $0, group: "AutoEQ") }
 
     private var headphoneOptions: [SelectOption] {
         var list = [SelectOption(value: "", label: L("None"))]
         if sampleMode { list += eqSampleHeadphones().map { SelectOption(value: $0.name, label: $0.name, group: $0.group) } }
         list += state.headphones.map { SelectOption(value: $0.name, label: $0.name, group: L($0.group)) }
+        if !sampleMode {
+            let loaded = Set(state.headphones.map(\.name))
+            list += Self.autoeqOptions.filter { !loaded.contains($0.value) }
+        }
         return list
     }
 
     private var headphoneControls: some View {
         HStack(spacing: T.px(8)) {
             GlassSelect(shell: shell, label: L("Headphone model"), placeholder: L("None"), value: profile.headphone, options: headphoneOptions, width: T.px(ctx[atMost: 620] ? 220 : 280)) { value in
-                editAndSave { $0.headphone = value }
+                importError = nil
+                store.updateAndSave { $0 = eqSelectHeadphone(state: $0, name: value, sample: sampleMode) }
+                shell.applyEqualizer()
             }
             ActionButton(title: L("Load File"), symbol: "square.and.arrow.up") { importFile() }
             if state.headphones.contains(where: { $0.name == profile.headphone }) {

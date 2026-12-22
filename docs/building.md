@@ -129,6 +129,19 @@ from it.
 `crates/navia-core/examples/` has developer tools for checking gapless playback, output devices and
 recommendations. Each one explains itself at the top.
 
+## AutoEQ catalog
+
+In Equalizer, open Headphone model and filter by brand or model. Both apps include the
+[recommended AutoEQ results](https://github.com/jaakkopasanen/AutoEq/tree/master/results) offline.
+Selecting a model saves its filters and preamp alongside imported profiles. A loaded profile takes
+precedence over a catalog entry with the same name. Removing it makes the bundled version available again.
+Sample mode keeps its separate demonstration curves.
+
+To refresh the snapshot, run `python3 -I tools/autoeq.py /path/to/AutoEq` with a clean upstream
+checkout containing `LICENSE`, `results/README.md` and the `* ParametricEQ.txt` files. The generated
+`crates/navia-core/src/audio/autoeq.txt` includes the source revision and MIT notice. Run
+`cargo test -p navia-core --lib audio::eq_model` to verify every curve before shipping.
+
 ## Translations
 
 ```sh

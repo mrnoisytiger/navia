@@ -68,7 +68,7 @@ pub struct PointerDrag {
     pub on_end: Option<Rc<dyn Fn(&mut Shell, &mut Context<Shell>)>>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct SelectOption {
     pub value: SharedString,
     pub label: SharedString,

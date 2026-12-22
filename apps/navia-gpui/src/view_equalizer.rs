@@ -30,6 +30,8 @@ pub struct EqUi {
     pub naming: bool,
     pub preset_name: String,
     pub graph_cache: Rc<RefCell<Option<GraphPaths>>>,
+    loaded_options: Vec<SelectOption>,
+    headphone_options: Rc<Vec<SelectOption>>,
 }
 
 /// The graph's tessellated paths, kept between frames since only their position changes.
@@ -681,9 +683,19 @@ impl Shell {
             options.extend(eq_model::sample_headphones().into_iter().map(|h| SelectOption::grouped(h.name.clone(), h.name, h.group)));
         }
         options.extend(self.eq.headphones.iter().map(|h| SelectOption::grouped(h.name.clone(), h.name.clone(), tr_dyn(&h.group))));
-        let has_imported = !self.eq.headphones.is_empty();
-        let select = self.select_pill("eq-headphone", profile.headphone.clone(), Rc::new(options), tr("None"), Some(if main_tokens <= BREAK_STACK { 220.0 } else { 280.0 }), |this, value, cx| {
-            this.eq.profile().headphone = value.to_string();
+        let options = if self.sample_mode {
+            Rc::new(options)
+        } else {
+            if self.eq_ui.loaded_options != options {
+                self.eq_ui.loaded_options = options.clone();
+                let loaded: std::collections::HashSet<_> = self.eq.headphones.iter().map(|h| h.name.as_str()).collect();
+                options.extend(eq_model::autoeq_models().filter(|name| !loaded.contains(name)).map(|name| SelectOption::grouped(name, name, "AutoEQ")));
+                self.eq_ui.headphone_options = Rc::new(options);
+            }
+            self.eq_ui.headphone_options.clone()
+        };
+        let select = self.select_pill("eq-headphone", profile.headphone.clone(), options, tr("None"), Some(if main_tokens <= BREAK_STACK { 220.0 } else { 280.0 }), |this, value, cx| {
+            this.eq.select_headphone(&value, this.sample_mode);
             this.eq.save();
             cx.notify();
         }, cx);
@@ -703,12 +715,10 @@ impl Shell {
                 cx.notify();
             })));
         }
-        let hint: SharedString = if self.sample_mode && !has_imported {
+        let hint: SharedString = if self.sample_mode {
             tr("Sample list with invented curves, or load an AutoEQ ParametricEQ.txt file.").into()
-        } else if has_imported {
-            tr("Choose a loaded AutoEQ profile, or load another ParametricEQ.txt file.").into()
         } else {
-            tr("Load an AutoEQ ParametricEQ.txt file. AutoEQ publishes one for most headphones.").into()
+            tr("Search AutoEQ by brand or model, or load a ParametricEQ.txt file.").into()
         };
         let card = div().flex().flex_col().child(section_title(&t, tr("Headphone Correction"))).child(settings_row(&t, tr("Headphone model"), Some(hint), row.into_any_element(), RowPos::Single));
         self.eq_frame(layout, self.eq_inert(card)).into_any_element()

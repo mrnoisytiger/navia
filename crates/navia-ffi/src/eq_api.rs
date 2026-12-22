@@ -404,7 +404,19 @@ pub fn eq_built_in_presets() -> Vec<EqBuiltIn> {
     eq::BUILT_IN_PRESETS.iter().map(|b| EqBuiltIn { name: b.name.into(), gains: gains_out(&b.gains) }).collect()
 }
 
-/// made-up corrections for sample data. real runs load AutoEQ files.
+#[uniffi::export]
+pub fn eq_autoeq_models() -> Vec<String> {
+    eq::autoeq_models().map(String::from).collect()
+}
+
+#[uniffi::export]
+pub fn eq_select_headphone(state: EqState, name: String, sample: bool) -> EqState {
+    let mut s = state_in(&state);
+    s.select_headphone(&name, sample);
+    state_out(&s)
+}
+
+/// made-up corrections for sample data.
 #[uniffi::export]
 pub fn eq_sample_headphones() -> Vec<EqHeadphone> {
     eq::sample_headphones().iter().map(headphone_out).collect()
