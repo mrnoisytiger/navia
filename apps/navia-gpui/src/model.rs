@@ -606,7 +606,7 @@ pub trait Library: Send + Sync + 'static {
     }
     /// The artist's albums by release type as indexes into `albums`, newest first, without empty
     /// sections. `None` while it's being worked out. Sample data puts everything under Albums.
-    fn artist_discography(&self, artist_id: &str) -> Option<Discography> {
+    fn artist_discography(&self, artist_id: &str, _external: bool, _albums: &mut Arc<Vec<Album>>) -> Option<Discography> {
         let own = self.artist_albums(artist_id);
         let latest = own.first().copied();
         Some(Discography { sections: if own.is_empty() { Vec::new() } else { vec![(ReleaseSection::Albums, own.clone())] }, newest: own, latest })

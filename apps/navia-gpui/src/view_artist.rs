@@ -332,7 +332,11 @@ impl Shell {
 
 impl Shell {
     pub fn build_artist(&mut self, id: &SharedString, layout: &Layout) -> Vec<Block> {
-        let Some(artist) = self.artists.iter().find(|a| &a.id == id).cloned() else { return vec![Self::not_found(tr("This artist isn't in the library"))] };
+        let loading_artist = self.prefs.external_media && !self.is_offline() && !self.artist_ids.contains_key(id)
+            && navia_core::external::provider(id).is_some() && self.core.as_ref().is_some_and(|c| c.lib.fetch_external_artist(id));
+        let Some(artist) = self.artist_for_page(id) else {
+            return vec![if loading_artist { Shell::plain_block(|this, _, _, _| this.loading_state(true)) } else { Self::not_found(tr("This artist isn't in the library")) }];
+        };
         let m = PageMetrics::of(layout);
         let needle = navia_core::library::text::Needle::new(&self.artist_detail.query);
         // None while the server's list is loading, so no albums and no empty state yet.
@@ -727,7 +731,7 @@ pub fn section_title(section: ReleaseSection) -> &'static str {
 impl Shell {
     /// the server's top songs in its own order, so the table doesn't sort.
     pub fn build_artist_top(&mut self, id: &SharedString, _layout: &Layout) -> Vec<Block> {
-        let Some(artist) = self.artists.iter().find(|a| &a.id == id).cloned() else { return vec![Self::not_found(tr("This artist isn't in the library"))] };
+        let Some(artist) = self.artist_for_page(id) else { return vec![Self::not_found(tr("This artist isn't in the library"))] };
         let top = self.top_songs(id);
         self.core_preload_rows(&top);
         let count = top.len();

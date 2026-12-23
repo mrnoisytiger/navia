@@ -769,7 +769,8 @@ enum SongMenu {
     private static func artistEntry(_ song: SongRow, shell: ShellModel) -> MenuEntry {
         let targets = shell.artistTargets(of: song)
         guard targets.count > 1 else {
-            return MenuEntry(title: L("Go to Artist"), enabled: !targets.isEmpty) { if let target = targets.first { shell.goToArtist(target) } }
+            let searchable = ExternalMedia.shared.shown && externalProvider(id: song.id) != nil && !song.artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return MenuEntry(title: L("Go to Artist"), enabled: !targets.isEmpty || searchable) { shell.goToArtist(of: song) }
         }
         return MenuEntry(title: L("Go to Artist"), submenu: targets.map { target in
             MenuEntry(title: target.name) { shell.goToArtist(target) }

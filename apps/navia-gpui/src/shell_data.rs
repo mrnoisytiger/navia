@@ -66,6 +66,12 @@ impl Shell {
         id.and_then(|id| self.artist_ids.get(id)).and_then(|i| self.artists.get(*i as usize)).or_else(|| self.artist_named(name))
     }
 
+    pub fn artist_for_page(&self, id: &str) -> Option<Artist> {
+        self.artist_ids.get(id).and_then(|i| self.artists.get(*i as usize)).cloned().or_else(|| {
+            self.core.as_ref().filter(|_| self.prefs.external_media && navia_core::external::provider(id).is_some())?.lib.external_artist(id)
+        })
+    }
+
     pub fn top_songs(&mut self, artist_id: &SharedString) -> Vec<u32> {
         self.top_songs_known(artist_id).unwrap_or_default()
     }
@@ -94,8 +100,9 @@ impl Shell {
     }
 
     /// The artist's albums by release type. `None` while the answer is on its way.
-    pub fn artist_discography(&self, artist_id: &SharedString) -> Option<crate::model::Discography> {
-        self.library.as_ref().and_then(|l| l.artist_discography(artist_id))
+    pub fn artist_discography(&mut self, artist_id: &SharedString) -> Option<crate::model::Discography> {
+        let external = self.prefs.external_media && !self.is_offline();
+        self.library.as_ref()?.artist_discography(artist_id, external, &mut self.albums)
     }
 
     pub fn album_tracks_cached(&mut self, album_id: &SharedString) -> Vec<u32> {
@@ -280,7 +287,7 @@ impl Shell {
             // the tone waits with the page for Apple's answer.
             Route::Artist(id) if matches!(self.head_phase(&id), Some(crate::view_artist::HeadPhase::Waiting(_))) => Some((id, CoverTint::Loading)),
             Route::Artist(id) => {
-                let photo = self.artists.iter().find(|a| a.id == id).and_then(|a| a.image.clone());
+                let photo = self.artist_for_page(&id).and_then(|a| a.image);
                 // a banner sets the page's tone.
                 let tone = if self.banner_shows(&id) { self.banner_known(&id).and_then(|known| known.tone).or_else(|| self.artist_banner(&id, layout).and_then(|art| art.tone)) } else { None };
                 color = PageToneColor::Own;
@@ -382,7 +389,7 @@ impl Shell {
         if (banner.is_none() || arriving.is_some()) && !waiting
             && let Route::Artist(id) | Route::ArtistTop(id) = self.route.clone()
         {
-            if let Some(image) = self.artists.iter().find(|a| a.id == id).and_then(|a| a.image.clone()) {
+            if let Some(image) = self.artist_for_page(&id).and_then(|a| a.image) {
                 let glow = matches!(self.route, Route::ArtistTop(_));
                 // the field is smooth, so half the screen's pixels carry it.
                 let (kind, top, height, scale) = if glow { (BakeKind::PageGlow, scroll, layout.viewport.height * 0.82, layout.scale) } else { (BakeKind::PhotoField, px(0.0), layout.viewport.height, layout.scale / 2.0) };

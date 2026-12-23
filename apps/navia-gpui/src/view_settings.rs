@@ -201,12 +201,13 @@ const EQUALIZER_TERMS: &[&str] = &[n_("Equalizer mode"), n_("Graphic"), n_("Para
 
 type SettingsSection = fn(&mut Shell, f32, &mut Window, &mut Context<Shell>) -> Option<gpui::Div>;
 
-const SETTINGS_SECTIONS: [SettingsSection; 12] = [
+const SETTINGS_SECTIONS: [SettingsSection; 13] = [
     Shell::render_settings_playback,
     Shell::render_settings_appearance,
     Shell::render_settings_player,
     Shell::render_settings_startup,
     Shell::render_settings_library,
+    Shell::render_settings_external,
     Shell::render_settings_spotify_account,
     Shell::render_settings_imported,
     Shell::render_settings_storage,
@@ -1028,6 +1029,29 @@ impl Shell {
             self.shares_row(cx),
         ];
         settings_card(&t, &self.settings_words(), tr("Server"), rows)
+    }
+
+    fn render_settings_external(&mut self, _: f32, _: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let t = self.theme;
+        type Field = fn(&mut crate::persist::Prefs) -> &mut bool;
+        let fields: [(&str, &str, Field); 4] = [
+            ("external-media", tr("Show external media"), |p| &mut p.external_media),
+            ("external-song-tags", tr("Show provider tags on songs"), |p| &mut p.external_song_tags),
+            ("external-album-tags", tr("Show provider tags on albums"), |p| &mut p.external_album_tags),
+            ("external-artist-tags", tr("Show provider tags on artists"), |p| &mut p.external_artist_tags),
+        ];
+        let rows = fields.into_iter().enumerate().map(|(i, (id, label, field))| {
+            let on = *field(&mut self.prefs);
+            let control = switch(&t, id, on, i == 0 || self.prefs.external_media, cx, move |this, cx| {
+                *field(&mut this.prefs) = !on;
+                this.prefs.save();
+                if i == 0 { this.core_external_visibility(cx); }
+                this.invalidate_page();
+                cx.notify();
+            });
+            SettingRow::new(&t, label, None, false, Some(control.into_any_element()))
+        }).collect();
+        settings_card(&t, &self.settings_words(), tr("External Media"), rows)
     }
 
     fn render_settings_connections(&mut self, _main_tokens: f32, _window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Div> {

@@ -497,6 +497,7 @@ private nonisolated final class CorePlayerEvents: PlayerListener, @unchecked Sen
             } else {
                 player = try core.makePlayer(policy: policy, capture: defaults.bool(forKey: "naviaCapture"))
             }
+            player?.setExternalMedia(enabled: ExternalMedia.shared.shown)
         } catch {
             Log.playback.error("no audio output: \(String(describing: error), privacy: .public)")
             return

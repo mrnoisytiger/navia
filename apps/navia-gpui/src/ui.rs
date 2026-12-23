@@ -383,6 +383,11 @@ pub fn placeholder_card(t: &Theme, width: f32) -> Div {
         .child(line(ROW_PLACEHOLDER_ARTIST_W))
 }
 
+pub fn provider_tag(t: &Theme, id: &str, enabled: bool) -> Option<Div> {
+    if !enabled { return None; }
+    navia_core::external::provider(id).map(|name| count_badge(t, name).flex_none().self_center().ml(t.s(CARD_TEXT_GAP)).bg(t.hover()).text_color(t.t2()))
+}
+
 pub fn count_badge(t: &Theme, text: impl Into<SharedString>) -> Div {
     div().h(t.s(20.0)).px(t.s(8.0)).flex().items_center().rounded(t.s(10.0)).bg(t.accent_hsla()).text_color(t.on_accent.hsla(1.0)).text_size(t.text(BADGE_TEXT)).font_weight(LABEL_WEIGHT).whitespace_nowrap().child(text.into())
 }

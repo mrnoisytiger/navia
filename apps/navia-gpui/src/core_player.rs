@@ -615,6 +615,7 @@ impl Shell {
             }
         };
         player.set_album_lookup(navia_core::audio::player::library_album_lookup(lib.db.clone()));
+        player.set_external_media(self.prefs.external_media);
         player.set_edge_store(navia_core::audio::player::library_edge_store(lib.db.clone()));
         // The song's name on the sound server's stream (the desktop's mixer, Discord's app audio).
         player.set_title_lookup(navia_core::audio::player::library_title_lookup(lib.db.clone()));
@@ -1954,6 +1955,13 @@ impl Shell {
 
     /// the account menu's Offline switch: on, nothing goes to the server and only what's on this
     /// device plays; off, it reconnects at once the way Retry does. kept per account.
+    pub fn core_external_visibility(&self, cx: &mut Context<Self>) {
+        if let Some(core) = &self.core {
+            core.player.set_external_media(self.prefs.external_media);
+        }
+        cx.notify();
+    }
+
     pub fn set_offline_switch(&mut self, on: bool, cx: &mut Context<Self>) {
         let Some(core) = self.core.as_ref() else { return };
         let key = core.lib.account_key();

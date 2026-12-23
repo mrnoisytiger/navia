@@ -300,7 +300,7 @@ impl Shell {
                 crate::ui::titled(&t, div().id("title").truncate().text_color(name_color).font_weight(ROW_TITLE_WEIGHT).child(song.title.clone()).full_text_tip(&t, song.title.clone()), song.explicit, TEXT_MD)
             } else {
                 let artists = self.artist_links(("songs-artist", order_ix), &song, dim_color, cx);
-                crate::view_rows::two_line_title(&t, &song, name_color, dim_color, artists)
+                crate::view_rows::two_line_title(&t, &song, name_color, dim_color, artists, self.prefs.external_song_tags)
             }));
         // Artist, album and genre are links (`song_links.rs`).
         for col in crate::view_rows::OptCol::ALL {

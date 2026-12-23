@@ -95,11 +95,17 @@ impl From<discography::ReleaseSection> for ReleaseSection {
     }
 }
 
-/// A section's albums as library rows, newest first.
+#[uniffi::export]
+pub fn external_provider(id: String) -> Option<String> {
+    navia_core::external::provider(&id).map(str::to_owned)
+}
+
+/// External albums have no library rowid.
 #[derive(uniffi::Record)]
 pub struct DiscographySectionRow {
     pub section: ReleaseSection,
     pub rowids: Vec<u32>,
+    pub albums: Vec<AlbumRow>,
 }
 
 /// one song's Deezer `rank` for the album page's Heat column (`navia_core::album_heat`).
@@ -131,8 +137,7 @@ pub struct DiscographyRow {
     pub from_server: bool,
     /// Albums the server listed that this device hasn't synced yet.
     pub not_synced: u32,
-    /// the Latest Release's album rowid.
-    pub latest: Option<u32>,
+    pub latest: Option<String>,
 }
 
 /// `id` can be absent on success if the server didn't say it.
@@ -1295,6 +1300,10 @@ impl Drop for NaviaCore {
 }
 
 impl NaviaCore {
+    fn media_song(&self, song: Song) -> SongRow {
+        let row = navia_core::external::provider(&song.id).and_then(|_| self.db.remember_external(&song).ok());
+        song_row(row, song)
+    }
     pub(crate) fn playlist_row(&self, p: Playlist) -> PlaylistRow {
         playlist_row(p, self.client.credentials().username(), *self.admin.lock().unwrap())
     }
@@ -1406,6 +1415,7 @@ impl NaviaCore {
     }
 
     fn cover_id(&self, key: &str) -> String {
+        if let Some(id) = navia_core::external::cover_id(key) { return id.to_string(); }
         // Artist, playlist and direct ids pass through. A bare id is an album's.
         if key.contains('-') && ["ar-", "pl-", "al-", "mf-"].iter().any(|p| key.starts_with(p)) {
             return key.to_string();
@@ -1822,7 +1832,7 @@ impl NaviaCore {
     }
 
     pub fn playlist_songs(&self, id: String) -> Vec<SongRow> {
-        self.db.playlist(&id).ok().flatten().map(|p| p.entry.into_iter().map(|s| song_row(None, s)).collect()).unwrap_or_default()
+        self.db.playlist(&id).ok().flatten().map(|p| p.entry.into_iter().map(|s| self.media_song(s)).collect()).unwrap_or_default()
     }
 
     pub fn search(&self, query: String, limit_per_kind: u32) -> SearchResultsRow {
@@ -2468,17 +2478,51 @@ impl NaviaCore {
         Ok(ChangesRow { library: c.library, server_scanning: c.server_scanning, sync_running: c.sync_running, playlists: c.playlists, stars: c.stars, plays: c.plays })
     }
 
-    /// the artist's albums by release type: Navidrome's list of albums they're credited on, else the library's own songs.
-    pub async fn artist_discography(&self, artist_id: String) -> Result<DiscographyRow, NaviaError> {
+    pub async fn external_search(&self, query: String, limit: u32) -> Result<SearchResultsRow, NaviaError> {
+        let client = self.client.clone();
+        let (artists, albums, songs) = self.on_runtime(async move { client.external_search(&query, limit, None).await }).await??;
+        Ok(SearchResultsRow {
+            artists: artists.into_iter().map(|a| artist_row(None, a)).collect(),
+            albums: albums.into_iter().map(|a| album_row(None, a)).collect(),
+            songs: songs.into_iter().map(|s| self.media_song(s)).collect(),
+            playlists: Vec::new(), best: None,
+        })
+    }
+
+    pub async fn external_album(&self, id: String) -> Result<AlbumRow, NaviaError> {
+        let client = self.client.clone();
+        let album = self.on_runtime(async move { client.album(&id).await }).await??;
+        Ok(album_row(None, album))
+    }
+
+    pub async fn external_album_songs(&self, id: String) -> Result<Vec<SongRow>, NaviaError> {
+        let client = self.client.clone();
+        let album = self.on_runtime(async move { client.album(&id).await }).await??;
+        Ok(album.song.into_iter().map(|s| self.media_song(s)).collect())
+    }
+
+    pub async fn external_artist(&self, id: String) -> Result<ArtistRow, NaviaError> {
+        let client = self.client.clone();
+        let artist = self.on_runtime(async move { client.artist(&id).await }).await??;
+        Ok(artist_row(None, artist))
+    }
+
+    pub async fn artist_discography(&self, artist_id: String, external: bool) -> Result<DiscographyRow, NaviaError> {
         let (client, db) = (self.client.clone(), self.db.clone());
         let use_server = discography::server_list_allowed(self.test_run);
-        let found = self.on_runtime(async move { discography::artist_discography(&client, &db, &artist_id, use_server).await }).await??;
+        let found = self.on_runtime(async move { discography::artist_discography_with_external(&client, &db, &artist_id, use_server, external).await }).await??;
+        let mut rows: std::collections::HashMap<_, _> = found.external_albums.into_iter().map(|a| (a.id.clone(), a)).collect();
         Ok(DiscographyRow {
-            sections: found.sections.into_iter().map(|(section, albums)| DiscographySectionRow { section: section.into(), rowids: albums.into_iter().map(|a| a.rowid).collect() }).collect(),
-            newest: found.newest.into_iter().map(|a| a.rowid).collect(),
+            sections: found.sections.into_iter().map(|(section, albums)| {
+                let rowids: Vec<_> = albums.iter().map(|a| a.rowid).filter(|r| *r != 0).collect();
+                rows.extend(self.db.albums_by_rowid(&rowids).unwrap_or_default().into_iter().map(|(_, a)| (a.id.clone(), a)));
+                let albums = albums.into_iter().filter_map(|a| rows.remove(&a.id).map(|row| album_row((a.rowid != 0).then_some(a.rowid), row))).collect();
+                DiscographySectionRow { section: section.into(), rowids, albums }
+            }).collect(),
+            newest: found.newest.into_iter().map(|a| a.rowid).filter(|r| *r != 0).collect(),
             from_server: found.source == discography::DiscographySource::Server,
             not_synced: found.not_synced as u32,
-            latest: found.latest.map(|a| a.rowid),
+            latest: found.latest.map(|a| a.id),
         })
     }
 

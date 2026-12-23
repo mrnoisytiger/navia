@@ -1,12 +1,26 @@
 import NaviaCoreFFI
 import SwiftUI
 
+struct ProviderTag: View {
+    let id: String
+    var enabled = ExternalMedia.shared.songs
+
+    var body: some View {
+        if enabled, ExternalMedia.shared.shown, let provider = externalProvider(id: id) {
+            Text(verbatim: provider).font(.navia(T.badgeText, T.labelWeight))
+                .foregroundStyle(T.explicitInk.color).padding(.horizontal, T.rSM)
+                .background(T.explicitFill.color, in: RoundedRectangle(cornerRadius: T.rSM)).fixedSize()
+        }
+    }
+}
+
 private struct CardBody<Art: View>: View {
     let width: CGFloat
     let title: String
     var sub: String?
     var centered = false
     var explicit = false
+    var providerID: String?
     /// A subtitle with links, used instead of `sub`. A click outside the link text opens the card.
     var subLinks: [LinkPiece]? = nil
     var shell: ShellModel? = nil
@@ -18,7 +32,10 @@ private struct CardBody<Art: View>: View {
     var body: some View {
         VStack(alignment: centered ? .center : .leading, spacing: 0) {
             art
-            TitledText(title: title, explicit: explicit, size: T.cardText, weight: T.cardTitleWeight).padding(.top, T.cardTextGap)
+            HStack(spacing: T.rSM) {
+                TitledText(title: title, explicit: explicit, size: T.cardText, weight: T.cardTitleWeight)
+                if let providerID { ProviderTag(id: providerID, enabled: true) }
+            }.padding(.top, T.cardTextGap)
             HStack(spacing: T.downloadMarkGap) {
                 if let download, let shell { DownloadMark(kind: download.kind, id: download.id, shell: shell) }
                 if let subLinks, let shell, !subLinks.isEmpty {
@@ -78,7 +95,7 @@ struct AlbumCard: View {
         let parts: [String] = byArtist
             ? [when, edition, songCount(album.songCount)].compactMap { $0 }
             : [album.artist, when, edition].compactMap { $0 }
-        return CardBody(width: width, title: album.name, sub: parts.joined(separator: " • "), explicit: album.isExplicit, subLinks: links, shell: shell, download: (.album, album.id), art: art)
+        return CardBody(width: width, title: album.name, sub: parts.joined(separator: " • "), explicit: album.isExplicit, providerID: ExternalMedia.shared.albums ? album.id : nil, subLinks: links, shell: shell, download: (.album, album.id), art: art)
     }
 }
 
@@ -143,7 +160,7 @@ struct ArtistCard: View {
 
     var body: some View {
         HoverCard(action: open, menu: { ArtistMenu.entries(artist, shell: shell) }) { _ in
-            CardBody(width: width, title: artist.name, centered: true) {
+            CardBody(width: width, title: artist.name, centered: true, providerID: ExternalMedia.shared.artists ? artist.id : nil) {
                 ArtworkView(url: artist.photoURL, kind: .artist, size: .square(width))
                     .clipShape(Circle())
             }

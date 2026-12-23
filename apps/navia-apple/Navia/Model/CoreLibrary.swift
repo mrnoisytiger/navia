@@ -49,7 +49,7 @@ private nonisolated final class DownloadEvents: DownloadListener, @unchecked Sen
     @ObservationIgnored private var artistUse = RecentUse<String>(limit: CoreLibraryModel.rowsKept)
     private static let rowsKept = 2000
     @ObservationIgnored private var pageUse = RecentUse<String>(limit: 400)
-    private static let pageKeys = ["notes:", "info:", "top:", "albums:", "discography:", "artistSongs:", "artistSongs2:", "similar:",
+    private static let pageKeys = ["externalAlbum:", "externalArtist:", "notes:", "info:", "top:", "albums:", "discography:", "artistSongs:", "artistSongs2:", "similar:",
                                    "similarArtists:", "moreBy:", "albumHeat:", "albumFooter:", "upcoming:", "upcomingPage:", "rules:"]
     @ObservationIgnored private var openedAt = (page: 0, album: 0, artist: 0)
     @ObservationIgnored private var indexRelease: Task<Void, Never>?
@@ -650,11 +650,14 @@ private nonisolated final class DownloadEvents: DownloadListener, @unchecked Sen
     func inList(_ artist: ArtistRow) -> ArtistRow {
         var out = artist
         out.isFavorite = collection.favoriteArtists.contains(artist.id)
-        return ArtistRow(id: out.id, name: out.name, photoURL: out.photoURL, tintHex: CoreArt.shared.tints["ar-\(artist.id)"], bio: out.bio, isFavorite: out.isFavorite)
+        return ArtistRow(id: out.id, name: out.name, photoURL: out.photoURL, tintHex: out.photoURL.flatMap { CoreArt.shared.tint(for: $0) } ?? out.tintHex, bio: out.bio, isFavorite: out.isFavorite)
     }
+
+    var discoverExternal: Bool { ExternalMedia.shared.shown && !isOffline && !skipsInfoLookups }
 
     func album(id: String) -> AlbumRow? {
         _ = dataRevision
+        if externalProvider(id: id) != nil && !ExternalMedia.shared.shown { return nil }
         if albumCache[id] == nil, let core, let row = core.album(id: id).map({ AlbumRow(core: $0) }) {
             keepRow(id, row, in: &albumCache, use: &albumUse)
         } else {
@@ -674,6 +677,16 @@ private nonisolated final class DownloadEvents: DownloadListener, @unchecked Sen
         _ = albumsRead
         if albumCache[id] != nil { return album(id: id) }
         guard let core else { return nil }
+        if externalProvider(id: id) != nil {
+            guard discoverExternal else { return nil }
+            let key = "externalAlbum:\(id)"
+            let rows = memoizedRemote(key, fallback: [AlbumRow]()) {
+                guard let row = try? await core.externalAlbum(id: id) else { return [] }
+                return [AlbumRow(core: row)]
+            }
+            if let row = rows.first { keepRow(id, row, in: &albumCache, use: &albumUse) }
+            return rows.first
+        }
         if albumsReading.insert(id).inserted {
             Task.detached(priority: .userInitiated) { [weak self] in
                 let row = core.album(id: id).map { AlbumRow(core: $0) }
@@ -688,7 +701,7 @@ private nonisolated final class DownloadEvents: DownloadListener, @unchecked Sen
         return nil
     }
 
-    func readingAlbum(_ id: String) -> Bool { albumsReading.contains(id) }
+    func readingAlbum(_ id: String) -> Bool { albumsReading.contains(id) || loading.contains("externalAlbum:\(id)") }
 
     private func albumNotes(_ id: String) -> String {
         guard let core, !skipsInfoLookups else { return "" }
@@ -697,6 +710,15 @@ private nonisolated final class DownloadEvents: DownloadListener, @unchecked Sen
 
     func artist(id: String) -> ArtistRow? {
         _ = dataRevision
+        if externalProvider(id: id) != nil {
+            guard ExternalMedia.shared.shown else { return nil }
+            if let row = artistCache[id] { return applied(row) }
+            guard let core, discoverExternal else { return nil }
+            return memoizedRemote("externalArtist:\(id)", fallback: [ArtistRow]()) {
+                guard let row = try? await core.externalArtist(id: id) else { return [] }
+                return [ArtistRow(core: row)]
+            }.first
+        }
         if artistCache[id] == nil, let core, let row = core.artist(id: id).map({ ArtistRow(core: $0) }) {
             keepRow(id, row, in: &artistCache, use: &artistUse)
         } else {
@@ -712,6 +734,8 @@ private nonisolated final class DownloadEvents: DownloadListener, @unchecked Sen
         keepRow(artist.id, artist, in: &artistCache, use: &artistUse)
         return applied(artist)
     }
+
+    func readingArtist(_ id: String) -> Bool { loading.contains("externalArtist:\(id)") }
 
     private func withBio(_ artist: ArtistRow) -> ArtistRow {
         guard let core, !skipsInfoLookups else { return artist }
@@ -808,11 +832,13 @@ private nonisolated final class DownloadEvents: DownloadListener, @unchecked Sen
     }
 
     func songs(forAlbum id: String) -> any SongsViewModel {
-        let model = localSongs()
+        let model = localSongs(librarySort: externalProvider(id: id) == nil)
         guard let core else { return model }
+        let remote = discoverExternal && externalProvider(id: id) != nil
         model.startLoading()
         Task.detached(priority: .userInitiated) {
-            let rows = core.albumSongs(albumId: id).map { SongRow(core: $0) }
+            let songs = remote ? (try? await core.externalAlbumSongs(id: id)) ?? [] : core.albumSongs(albumId: id)
+            let rows = songs.map { SongRow(core: $0) }
             await MainActor.run { model.setRows(rows); model.finishLoading() }
         }
         return model
@@ -977,17 +1003,23 @@ private nonisolated final class DownloadEvents: DownloadListener, @unchecked Sen
     func discography(for artist: ArtistRow) -> ArtistDiscography? {
         guard let core else { return ArtistDiscography() }
         let id = artist.id
-        let key = "discography:\(id)"
+        let external = discoverExternal
+        let key = "discography:\(external):\(id)"
         let found = memoizedRemote(key, fallback: ArtistDiscography()) {
-            guard let found = try? await core.artistDiscography(artistId: id) else { return ArtistDiscography() }
+            guard let found = try? await core.artistDiscography(artistId: id, external: external) else { return ArtistDiscography() }
             let parts = found.sections.map { part in
-                DiscographyPart(section: DiscographySection(part.section), albums: core.albumsByRowid(rowids: part.rowids).map { AlbumRow(core: $0) })
+                DiscographyPart(section: DiscographySection(part.section), albums: part.albums.map { AlbumRow(core: $0) })
             }
-            let latest = found.latest.flatMap { core.albumsByRowid(rowids: [$0]).first }.map { AlbumRow(core: $0) }
+            let latest = parts.lazy.flatMap(\.albums).first { $0.id == found.latest }
             return ArtistDiscography(parts: parts, latest: latest)
         }
         // Nil until the answer lands. An Optional `T` can't mark that, since a missing entry casts to `.some(nil)`.
         guard memo[key] != nil else { return nil }
+        for part in found.parts {
+            for row in part.albums where albumCache[row.id] == nil && externalProvider(id: row.id) != nil {
+                keepRow(row.id, row, in: &albumCache, use: &albumUse)
+            }
+        }
         return ArtistDiscography(parts: found.parts.map { DiscographyPart(section: $0.section, albums: $0.albums.map(applied)) }, latest: found.latest.map(applied))
     }
 
@@ -1315,6 +1347,35 @@ private nonisolated final class DownloadEvents: DownloadListener, @unchecked Sen
         return similar.isEmpty ? nil : [song] + similar
     }
 
+    func addingExternal(_ local: SearchResults, query: String, sort: SearchSort, limit: Int?) async -> SearchResults {
+        let count = limit ?? 20
+        guard let core, discoverExternal, !Task.isCancelled,
+              let more = try? await core.externalSearch(query: query, limit: UInt32(count)),
+              !Task.isCancelled, discoverExternal else { return local }
+        var artists = local.artists, albums = local.albums, songs = local.songs, full = local.full
+        var artistIDs = Set(artists.map(\.id)), albumIDs = Set(albums.map(\.id)), songIDs = Set(songs.map(\.id))
+        for result in more.artists where artistIDs.insert(result.id).inserted {
+            let row = ArtistRow(core: result)
+            keepRow(row.id, row, in: &artistCache, use: &artistUse)
+            artists.append(applied(row))
+        }
+        for result in more.albums where albumIDs.insert(result.id).inserted {
+            let row = AlbumRow(core: result)
+            keepRow(row.id, row, in: &albumCache, use: &albumUse)
+            albums.append(applied(row))
+        }
+        for result in more.songs where songIDs.insert(result.id).inserted { songs.append(collection.apply(SongRow(core: result))) }
+        if artists.count >= count { full.insert(.artists) }
+        if albums.count >= count { full.insert(.albums) }
+        if songs.count >= count { full.insert(.songs) }
+        switch sort {
+        case .name: albums = foldedOrder(albums, by: \.name)
+        case .year: albums.sort { ($0.year ?? 0) > ($1.year ?? 0) }
+        case .relevance: break
+        }
+        return SearchResults(top: local.top, topSongs: local.topSongs, artists: artists, albums: albums, songs: songs, playlists: local.playlists, full: full)
+    }
+
     func searchResults(_ query: String, sort: SearchSort, favoritesOnly: Bool, limit: Int?) async -> SearchResults {
         guard let core else { return SearchResults(top: nil, topSongs: [], artists: [], albums: [], songs: []) }
         let perKind = limit ?? 20
@@ -1629,12 +1690,13 @@ private nonisolated final class DownloadEvents: DownloadListener, @unchecked Sen
 
     func playlistSongsToPlay(id: String) async -> [SongRow] {
         guard let core else { return [] }
-        return await Task.detached(priority: .userInitiated) {
+        let songs: [SongRow] = await Task.detached(priority: .userInitiated) {
             let stored = core.playlistSongs(id: id)
             if !stored.isEmpty { return stored.map { SongRow(core: $0) } }
             _ = try? await core.refreshPlaylist(id: id)
             return core.playlistSongs(id: id).map { SongRow(core: $0) }
         }.value
+        return ExternalMedia.shared.visible(songs)
     }
 
     func deletePlaylist(id: String) async -> String? {

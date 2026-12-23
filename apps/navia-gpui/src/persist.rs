@@ -240,6 +240,10 @@ pub struct Prefs {
     pub discord_covers_from: navia_integrations::art::CoverSource,
     /// Refresh the library in the background. It always refreshes at launch.
     pub library_sync: bool,
+    pub external_media: bool,
+    pub external_song_tags: bool,
+    pub external_album_tags: bool,
+    pub external_artist_tags: bool,
     /// Interface language as a code, or `None` to follow the system.
     pub language: Option<String>,
     /// The mini player's last size in tokens, width and height. `None` is the compact size.
@@ -350,7 +354,8 @@ pub enum DiscordArt {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { accounts: Default::default(), active: NO_ACCOUNT.to_string(), app_wide: None, mode: PlayerMode::Dock, view: DockView::Artwork, sidebar_open: true, zoom: 100, zoom_rebased: false, accent: crate::color::DEFAULT_ACCENT, accent_system: false, volume: 80.0, muted: false, translucent: None, system_title_bar: false, dock_width: crate::theme::size::DOCK_W, sidebar_width: crate::theme::size::SIDEBAR_W, share_listening: false, listeners_control: false, spotify_friends: Vec::new(), lanyard_address: String::new(), lyric_blur: true, lyric_effects: true, lyric_sweep: LyricSweep::All, lyric_sweep_migrated: false, backing_vocals_line: true, lyric_layer: None, lyric_layer_last: None, between_songs: BetweenSongs::Gapless, crossfade_s: 6, output_device: None, sidebar_orders: Default::default(), sidebar_pins: Default::default(), shuffle_style: Default::default(), smart_shuffle: false, scrobble_choices: Default::default(), scrobble_choices_changed: false, listenbrainz_tokens: Default::default(), offline_accounts: Default::default(), discord_status: false, discord_art: DiscordArt::MatchPublic, discord_public_address: String::new(), discord_covers_from: Default::default(), library_sync: true, language: None, mini_size: None, mini_at: None, mini_hint_seen: false, last_station: None, spotify_asked: Default::default(), mini_on_minimize: false, mini_line: MiniLine::Lyrics, global_keys: Default::default(), top_nav: TopNav::Auto, top_nav_chosen: false, close_to_tray: true, check_updates: true, album_split: false, artist_split: false, time_remaining: false, artist_art: true, album_art: true, expanded_video: true, expanded_video_tall: false }
+        Self { external_media: true, external_song_tags: true, external_album_tags: true, external_artist_tags: true,
+            accounts: Default::default(), active: NO_ACCOUNT.to_string(), app_wide: None, mode: PlayerMode::Dock, view: DockView::Artwork, sidebar_open: true, zoom: 100, zoom_rebased: false, accent: crate::color::DEFAULT_ACCENT, accent_system: false, volume: 80.0, muted: false, translucent: None, system_title_bar: false, dock_width: crate::theme::size::DOCK_W, sidebar_width: crate::theme::size::SIDEBAR_W, share_listening: false, listeners_control: false, spotify_friends: Vec::new(), lanyard_address: String::new(), lyric_blur: true, lyric_effects: true, lyric_sweep: LyricSweep::All, lyric_sweep_migrated: false, backing_vocals_line: true, lyric_layer: None, lyric_layer_last: None, between_songs: BetweenSongs::Gapless, crossfade_s: 6, output_device: None, sidebar_orders: Default::default(), sidebar_pins: Default::default(), shuffle_style: Default::default(), smart_shuffle: false, scrobble_choices: Default::default(), scrobble_choices_changed: false, listenbrainz_tokens: Default::default(), offline_accounts: Default::default(), discord_status: false, discord_art: DiscordArt::MatchPublic, discord_public_address: String::new(), discord_covers_from: Default::default(), library_sync: true, language: None, mini_size: None, mini_at: None, mini_hint_seen: false, last_station: None, spotify_asked: Default::default(), mini_on_minimize: false, mini_line: MiniLine::Lyrics, global_keys: Default::default(), top_nav: TopNav::Auto, top_nav_chosen: false, close_to_tray: true, check_updates: true, album_split: false, artist_split: false, time_remaining: false, artist_art: true, album_art: true, expanded_video: true, expanded_video_tall: false }
     }
 }
 
@@ -737,6 +742,10 @@ impl Prefs {
         if let Some(b) = value.get("library_sync").and_then(Value::as_bool) {
             prefs.library_sync = b;
         }
+        prefs.external_media = value.get("external_media").and_then(Value::as_bool).unwrap_or(true);
+        prefs.external_song_tags = value.get("external_song_tags").and_then(Value::as_bool).unwrap_or(true);
+        prefs.external_album_tags = value.get("external_album_tags").and_then(Value::as_bool).unwrap_or(true);
+        prefs.external_artist_tags = value.get("external_artist_tags").and_then(Value::as_bool).unwrap_or(true);
         // Legacy "compact" or "large" values fall back to the compact size.
         if let Some([w, h]) = value.get("mini_size").and_then(Value::as_array).map(Vec::as_slice) {
             prefs.mini_size = w.as_f64().zip(h.as_f64()).map(|(w, h)| (w as f32, h as f32));
@@ -852,6 +861,10 @@ impl Prefs {
                 navia_integrations::art::CoverSource::Search => "search",
             },
             "library_sync": self.library_sync,
+            "external_media": self.external_media,
+            "external_song_tags": self.external_song_tags,
+            "external_album_tags": self.external_album_tags,
+            "external_artist_tags": self.external_artist_tags,
             "sidebar_orders": self.sidebar_orders,
             "sidebar_pins": self.sidebar_pins.iter().map(|(k, p)| (k.clone(), serde_json::json!({ "pinned": p.pinned, "unpinned": p.unpinned }))).collect::<serde_json::Map<String, Value>>(),
             "shuffle_style": if self.shuffle_style == navia_core::queue_order::ShuffleStyle::Standard { "standard" } else { "fewer" },

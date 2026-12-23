@@ -633,37 +633,33 @@ impl PlayReporter {
     pub async fn advance(&self, heard_since_last: Duration) {
         let (announce, submit) = {
             let mut st = self.state.lock().expect("reporter state");
-            let threshold = st.threshold;
-            let mode = st.mode;
-            let ready = mode == ScrobbleMode::Server || (mode == ScrobbleMode::ListenBrainz && st.listenbrainz.is_some() && self.sink.reports_allowed());
-            let Some(cur) = st.current.as_mut() else { return };
+            let State { mode, listenbrainz, private, threshold, current: Some(cur), queue } = &mut *st else { return };
             cur.heard += heard_since_last;
+            if *private || cur.suppressed {
+                return;
+            }
             // where the server takes live states, those already tell it what plays.
-            let legacy = mode == ScrobbleMode::Server && !self.live_enabled.load(AtomicOrdering::Acquire);
-            let announce = (legacy && !cur.suppressed && !cur.announced && !heard_since_last.is_zero()).then(|| {
+            let legacy = *mode == ScrobbleMode::Server && !self.live_enabled.load(AtomicOrdering::Acquire);
+            let announce = (legacy && !cur.announced && !heard_since_last.is_zero()).then(|| {
                 cur.announced = true;
                 cur.play.song_id.clone()
             });
-            let submit = if ready && !cur.suppressed && !cur.submitted && play_counts(cur.play.duration, cur.heard, threshold) {
-                cur.submitted = true;
+            let counts = !cur.submitted && play_counts(cur.play.duration, cur.heard, *threshold);
+            let submit = if let (ScrobbleMode::ListenBrainz, Some(direct)) = (*mode, listenbrainz) {
+                if !cur.direct_announced && !heard_since_last.is_zero() {
+                    cur.direct_announced = direct.report(&cur.play.song_id, None);
+                }
+                counts && direct.report(&cur.play.song_id, Some(cur.play.started_at_ms))
+            } else if *mode == ScrobbleMode::Server && counts {
                 let song_id = cur.play.song_id.clone();
                 let played_at_ms = cur.play.started_at_ms;
-                if mode == ScrobbleMode::Server {
-                    let seq = self.store.as_ref().and_then(|s| s.add(&song_id, played_at_ms));
-                    push_bounded(&mut st.queue, Pending { seq, song_id, played_at_ms });
-                }
-                !st.private
+                let seq = self.store.as_ref().and_then(|s| s.add(&song_id, played_at_ms));
+                push_bounded(queue, Pending { seq, song_id, played_at_ms });
+                true
             } else {
                 false
             };
-            if let State { mode: ScrobbleMode::ListenBrainz, listenbrainz: Some(direct), current: Some(cur), .. } = &mut *st {
-                if !cur.suppressed && !cur.direct_announced && !heard_since_last.is_zero() {
-                    cur.direct_announced = direct.report(&cur.play.song_id, None);
-                }
-                if submit {
-                    direct.report(&cur.play.song_id, Some(cur.play.started_at_ms));
-                }
-            }
+            cur.submitted |= submit;
             (announce, submit)
         };
         if let Some(song_id) = announce {

@@ -132,7 +132,7 @@ impl Shell {
 
     /// an artist's facts, genres and biography under its name.
     fn artist_about_parts(&mut self, id: &SharedString, hovered: Option<usize>, cx: &mut Context<Self>) -> Option<(AboutText, Vec<AnyElement>)> {
-        let artist = self.artists.iter().find(|a| &a.id == id).cloned()?;
+        let artist = self.artist_for_page(id)?;
         let about = self.artist_about(id).unwrap_or(ArtistAbout { facts: Vec::new(), genres: Vec::new(), bio: SharedString::default(), ids: Vec::new() });
         let t = self.theme;
         let mut parts = Vec::new();

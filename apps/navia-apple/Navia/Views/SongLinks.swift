@@ -13,7 +13,7 @@ nonisolated enum SongLinks {
         var out: [(Range<String.Index>, String)] = []
         var from = text.startIndex
         for credit in credits {
-            guard let id = credit.artistID, !credit.name.isEmpty,
+            guard let id = credit.artistID, !id.isEmpty, !credit.name.isEmpty,
                   let range = text.range(of: credit.name, options: .caseInsensitive, range: from..<text.endIndex) else { continue }
             out.append((range, id))
             from = range.upperBound

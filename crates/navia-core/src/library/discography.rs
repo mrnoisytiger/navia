@@ -35,13 +35,15 @@ pub enum DiscographySource {
 /// One album in a section: its library row and id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiscographyAlbum {
+    /// Zero for an album supplied in `Discography::external_albums`.
     pub rowid: u32,
     pub id: String,
 }
 
 /// An artist's albums by section, each newest first. Sections without albums are left out.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Discography {
+    pub external_albums: Vec<Album>,
     pub sections: Vec<(ReleaseSection, Vec<DiscographyAlbum>)>,
     /// every album of every section in one list, newest first.
     pub newest: Vec<DiscographyAlbum>,
@@ -149,7 +151,7 @@ pub fn group(artist_id: &str, albums: Vec<(u32, Album)>, source: DiscographySour
             (section, list.into_iter().map(|(rowid, a)| DiscographyAlbum { rowid, id: a.id }).collect())
         })
         .collect();
-    Discography { sections, newest, source, not_synced, latest }
+    Discography { sections, newest, source, not_synced, latest, external_albums: Vec::new() }
 }
 
 /// Albums the "More by" shelf under an album shows at most.
@@ -217,6 +219,11 @@ impl Library {
     /// The artist's albums from the library alone, matching the same credits Navidrome's list
     /// does: album artists and song `artists`.
     pub fn library_discography(&self, artist_id: &str) -> Result<Discography> {
+        let albums = self.albums_by_id(&self.library_discography_ids(artist_id)?)?;
+        Ok(group(artist_id, albums, DiscographySource::Library, 0))
+    }
+
+    fn library_discography_ids(&self, artist_id: &str) -> Result<Vec<String>> {
         let mut ids = self.album_artist_album_ids(artist_id)?;
         let mut seen: HashSet<String> = ids.iter().cloned().collect();
         let from_songs: Vec<String> = self.read(|c| {
@@ -229,8 +236,7 @@ impl Library {
             rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Error::from)
         })?;
         ids.extend(from_songs.into_iter().filter(|id| seen.insert(id.clone())));
-        let albums = self.albums_by_id(&ids)?;
-        Ok(group(artist_id, albums, DiscographySource::Library, 0))
+        Ok(ids)
     }
 
     /// Ids of stored albums with the artist among their album artists.
@@ -272,9 +278,77 @@ pub fn server_list_allowed(test_run: bool) -> bool {
 
 /// The artist's discography from the server's list when allowed, falling back to the library.
 pub async fn artist_discography(client: &Client, library: &Library, artist_id: &str, use_server: bool) -> Result<Discography> {
+    artist_discography_with_external(client, library, artist_id, use_server, false).await
+}
+
+/// `use_server` controls native login independently of `getArtist` enrichment.
+pub async fn artist_discography_with_external(client: &Client, library: &Library, artist_id: &str, use_server: bool, external: bool) -> Result<Discography> {
+    let native = credited_ids(client, artist_id, use_server && crate::external::provider(artist_id).is_none()).await;
+    let remote = if external { client.artist(artist_id).await.ok() } else { None };
+    let Some(artist) = remote.filter(|a| !a.album.is_empty()) else {
+        return match native {
+            Some(ids) => library.discography_from_ids(artist_id, &ids),
+            None => library.library_discography(artist_id),
+        };
+    };
+    let mut wanted: HashSet<String> = library.library_discography_ids(artist_id)?.into_iter().collect();
+    wanted.extend(native.iter().flatten().cloned());
+    wanted.extend(artist.album.iter().map(|a| a.id.clone()));
+    let mut albums = library.albums_by_id(&wanted.into_iter().collect::<Vec<_>>())?;
+    let mut seen: HashSet<String> = albums.iter().map(|(_, a)| a.id.clone()).collect();
+    for mut album in artist.album {
+        if crate::external::provider(&album.id).is_none() || !seen.insert(album.id.clone()) {
+            continue;
+        }
+        if album.artist.as_deref().is_none_or(|name| name.trim().is_empty()) && !artist.name.trim().is_empty() {
+            album.artist = Some(artist.name.clone());
+        }
+        if album.artists.is_empty() && album.artist_id.as_deref().is_none_or(str::is_empty) {
+            album.artist_id = Some(artist_id.to_string());
+        }
+        if !albums.iter().any(|(_, kept)| same_release(kept, &album)) {
+            albums.push((0, album));
+        }
+    }
+    let not_synced = native.iter().flatten().filter(|id| !seen.contains(*id)).collect::<HashSet<_>>().len();
+    let external_albums = albums.iter().filter(|(row, _)| *row == 0).map(|(_, a)| a.clone()).collect();
+    let mut result = group(artist_id, albums, DiscographySource::Server, not_synced);
+    result.external_albums = external_albums;
+    Ok(result)
+}
+
+// Provider catalogue IDs can differ for the same release; editions remain separate.
+fn same_release(a: &Album, b: &Album) -> bool {
+    let name = |a: &Album| super::text::normalize(&crate::display::album_name(&a.name, a.version.as_deref()));
+    let title = name(a);
+    if title.is_empty() || title != name(b) { return false; }
+    let artist = |a: &Album| {
+        let names = a.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
+        super::text::normalize(a.display_artist.as_deref().filter(|s| !s.trim().is_empty())
+            .or(a.artist.as_deref().filter(|s| !s.trim().is_empty())).unwrap_or(&names))
+    };
+    let artist_a = artist(a);
+    let artist_b = artist(b);
+    if artist_a.is_empty() || artist_b.is_empty() {
+        if a.artist_id.as_deref().filter(|id| !id.is_empty()).is_none() || a.artist_id != b.artist_id { return false; }
+    } else if artist_a != artist_b {
+        return false;
+    }
+    let edition = |a: &Album| crate::display::edition(a.version.as_deref()).map(|v| super::text::normalize(&v));
+    if edition(a) != edition(b) || release_kind(a) != release_kind(b) { return false; }
+    if let (Some(a), Some(b)) = (a.year.filter(|y| *y > 0), b.year.filter(|y| *y > 0)) && a != b { return false; }
+    if let (Some(a), Some(b)) = (a.song_count.filter(|n| *n > 0), b.song_count.filter(|n| *n > 0)) && a != b { return false; }
+    if let (Some(a), Some(b)) = (a.explicit_status.as_deref().filter(|s| !s.is_empty()), b.explicit_status.as_deref().filter(|s| !s.is_empty()))
+        && !a.eq_ignore_ascii_case(b) { return false; }
+    if let (Some(a), Some(b)) = (a.music_brainz_id.as_deref().filter(|s| !s.is_empty()), b.music_brainz_id.as_deref().filter(|s| !s.is_empty()))
+        && !a.eq_ignore_ascii_case(b) { return false; }
+    true
+}
+
+async fn credited_ids(client: &Client, artist_id: &str, use_server: bool) -> Option<Vec<String>> {
     if use_server {
         match client.credited_album_ids(artist_id).await {
-            Ok(ids) => return library.discography_from_ids(artist_id, &ids),
+            Ok(ids) => return Some(ids),
             Err(e) => {
                 if client.lists_credited_albums().await.unwrap_or(false) {
                     eprintln!("navia: the server's album list for an artist failed, using the library's: {e}");
@@ -282,7 +356,7 @@ pub async fn artist_discography(client: &Client, library: &Library, artist_id: &
             }
         }
     }
-    library.library_discography(artist_id)
+    None
 }
 
 #[cfg(test)]
@@ -319,6 +393,43 @@ mod tests {
             "releaseTypes": types, "isCompilation": compilation,
         });
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn release_copies_match_without_collapsing_different_editions() {
+        let original: Album = serde_json::from_value(serde_json::json!({
+            "id":"ext-tidal-album-1", "name":"The Release", "artist":"The Artist",
+            "artistId":"ext-tidal-artist-1", "year":2020, "songCount":10,
+            "releaseTypes":["album"], "explicitStatus":"explicit"
+        })).unwrap();
+        let mut copy = original.clone();
+        copy.id = "ext-qobuz-album-2".into();
+        copy.artist_id = Some("ext-qobuz-artist-2".into());
+        copy.name = "  the   release ".into();
+        copy.artist = Some("the artist".into());
+        assert!(same_release(&original, &copy));
+        let mut different = copy.clone();
+        different.version = Some("Deluxe Edition".into());
+        assert!(!same_release(&original, &different));
+        different = copy.clone();
+        different.song_count = Some(12);
+        assert!(!same_release(&original, &different));
+        different = copy.clone();
+        different.year = Some(2024);
+        assert!(!same_release(&original, &different));
+        different = copy.clone();
+        different.explicit_status = Some("clean".into());
+        assert!(!same_release(&original, &different));
+        different = copy.clone();
+        different.release_types = vec!["ep".into()];
+        assert!(!same_release(&original, &different));
+        different = copy.clone();
+        different.artist = Some("Another Artist".into());
+        assert!(!same_release(&original, &different));
+        different = copy;
+        different.song_count = Some(0);
+        different.year = None;
+        assert!(same_release(&original, &different), "zero count and absent year are not distinct editions");
     }
 
     #[test]
@@ -539,6 +650,75 @@ mod tests {
 
         fn client(server: &MockServer) -> Client {
             Client::new(crate::client::ClientConfig::new(server.uri(), crate::client::Credentials::new("tester", "pw")).read_only()).unwrap()
+        }
+
+        #[tokio::test]
+        async fn enrichment_keeps_stored_rows_and_native_credits() {
+            let (server, _) = mock("0.64.2", false).await;
+            let (_d, lib) = stored(vec![album("mine", &["me"], &[], None, 2020), album("theirs", &["other"], &[], None, 2021)], vec![]);
+            let new = album("ext-deezer-album-42", &["me"], &["ep"], None, 2024);
+            let response = serde_json::json!({"subsonic-response": {"status":"ok", "artist":{"id":"me", "album":[new, new, {"id":"mine", "year":2030}, {"id":"later"}]}}});
+            Mock::given(path("/rest/getArtist")).respond_with(ResponseTemplate::new(200).set_body_json(response)).expect(1).mount(&server).await;
+            let c = client(&server);
+            let d = artist_discography_with_external(&c, &lib, "me", true, true).await.unwrap();
+            assert_eq!(d.external_albums, [new]);
+            assert_eq!(d.newest.len(), 3);
+            assert_eq!(d.latest.unwrap().rowid, 0);
+            assert_eq!(d.not_synced, 1);
+            assert!(lib.album("ext-deezer-album-42").unwrap().is_none());
+            assert!(artist_discography(&c, &lib, "me", true).await.unwrap().external_albums.is_empty());
+        }
+
+        #[tokio::test]
+        async fn repeated_releases_prefer_the_library_and_keep_one_external_copy() {
+            let (server, _) = mock("0.64.2", false).await;
+            let mut local = album("local", &["me"], &["album"], None, 2020);
+            local.name = "Shared Release".into();
+            local.artist = Some("An Artist".into());
+            let (_dir, lib) = stored(vec![local.clone()], vec![]);
+            let mut copy = local.clone();
+            copy.id = "ext-tidal-album-1".into();
+            copy.artist_id = Some("ext-tidal-artist-1".into());
+            let mut remote = copy.clone();
+            remote.id = "ext-tidal-album-2".into();
+            remote.name = "Remote Release".into();
+            let mut duplicate = remote.clone();
+            duplicate.id = "ext-qobuz-album-3".into();
+            let mut deluxe = duplicate.clone();
+            deluxe.id = "ext-tidal-album-4".into();
+            deluxe.version = Some("Deluxe Edition".into());
+            let response = serde_json::json!({"subsonic-response":{"status":"ok", "artist":{
+                "id":"me", "name":"An Artist", "album":[copy, remote, duplicate, deluxe]
+            }}});
+            Mock::given(path("/rest/getArtist")).respond_with(ResponseTemplate::new(200).set_body_json(response)).expect(1).mount(&server).await;
+            let d = artist_discography_with_external(&client(&server), &lib, "me", false, true).await.unwrap();
+            assert_eq!(d.newest.len(), 3);
+            assert_eq!(d.external_albums.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["ext-tidal-album-2", "ext-tidal-album-4"]);
+            assert!(d.newest.iter().any(|a| a.id == "local" && a.rowid != 0));
+            assert!(lib.album("ext-tidal-album-2").unwrap().is_none());
+        }
+
+        #[tokio::test]
+        async fn external_artist_needs_no_native_login_or_library_row() {
+            let (server, logins) = mock("0.64.2", false).await;
+            let (_d, lib) = sample();
+            let id = "ext-deezer-artist-22";
+            let response = serde_json::json!({"subsonic-response": {"status":"ok", "artist":{"id":id, "album":[{"id":"ext-deezer-album-42", "name":"New"}]}}});
+            Mock::given(path("/rest/getArtist")).respond_with(ResponseTemplate::new(200).set_body_json(response)).mount(&server).await;
+            let d = artist_discography_with_external(&client(&server), &lib, id, true, true).await.unwrap();
+            assert_eq!(ids(&d, ReleaseSection::Albums), ["ext-deezer-album-42"]);
+            assert_eq!(logins.load(Ordering::SeqCst), 0);
+        }
+
+        #[tokio::test]
+        async fn missing_enrichment_keeps_the_original_discography() {
+            let (server, _) = mock("0.64.2", false).await;
+            let (_d, lib) = sample();
+            let c = client(&server);
+            for native in [false, true] {
+                let original = artist_discography(&c, &lib, "me", native).await.unwrap();
+                assert_eq!(artist_discography_with_external(&c, &lib, "me", native, true).await.unwrap(), original);
+            }
         }
 
         #[tokio::test]

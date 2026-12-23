@@ -778,11 +778,12 @@ struct Queue {
     smart_transitions: bool,
     /// the queue ends after this entry instead of going on ([`Player::set_hold_after_current`]).
     hold: Option<usize>,
+    external_media: bool,
 }
 
 impl Queue {
     fn new(resolver: Arc<dyn TrackResolver>) -> Self {
-        Self { entries: Vec::new(), decode_index: None, audible_token: None, repeat: Repeat::Off, next_token: 0, resolver, live: false, albums: None, titles: None, analyzer: None, smart_transitions: false, hold: None }
+        Self { entries: Vec::new(), decode_index: None, audible_token: None, repeat: Repeat::Off, next_token: 0, resolver, live: false, albums: None, titles: None, analyzer: None, smart_transitions: false, hold: None, external_media: true }
     }
 
     fn make_entry(&mut self, item: QueueItem) -> Entry {
@@ -804,7 +805,7 @@ impl Queue {
     fn measure_from(&self, index: usize) {
         let Some(analyzer) = self.analyzer.as_ref().filter(|_| self.smart_transitions && !self.live) else { return };
         for i in [Some(index), self.after(Some(index))].into_iter().flatten() {
-            if let Some(e) = self.entries.get(i) {
+            if let Some(e) = self.entries.get(i) && crate::external::provider(&e.item.id).is_none() {
                 analyzer.ask(&e.item.id, || self.resolver.opener(&e.item), e.item.duration_ms, &e.traits);
             }
         }
@@ -819,7 +820,7 @@ impl Queue {
         if self.live {
             return None;
         }
-        if self.repeat == Repeat::One {
+        if self.repeat == Repeat::One && self.visible(index) {
             return Some(index);
         }
         if self.hold.is_some() && self.entries.get(index).map(|e| e.token) == self.hold {
@@ -834,13 +835,13 @@ impl Queue {
         if self.live {
             return None;
         }
-        if index + 1 < self.entries.len() {
-            Some(index + 1)
-        } else if self.repeat != Repeat::Off && !self.entries.is_empty() {
-            Some(0)
-        } else {
-            None
-        }
+        let end = self.entries.len();
+        let wrap = if self.repeat == Repeat::Off { 0 } else { (index + 1).min(end) };
+        (index + 1..end).chain(0..wrap).find(|&i| self.visible(i))
+    }
+
+    fn visible(&self, index: usize) -> bool {
+        self.external_media || crate::external::provider(&self.entries[index].item.id).is_none()
     }
 
     /// The entry with `token` stopped being heard. A queued song leaves the queue and its index
@@ -884,13 +885,8 @@ impl Queue {
     }
 
     fn back_from(&self, index: usize) -> Option<usize> {
-        if index > 0 {
-            Some(index - 1)
-        } else if self.repeat != Repeat::Off && self.entries.len() > 1 {
-            Some(self.entries.len() - 1)
-        } else {
-            None
-        }
+        let end = if self.repeat == Repeat::Off { 0 } else { self.entries.len() };
+        (0..index).rev().chain((index + 1..end).rev()).find(|&i| self.visible(i))
     }
 }
 
@@ -950,6 +946,7 @@ enum Command {
     SetVolume(f32),
     SetMuted(bool),
     SetRepeat(Repeat),
+    SetExternalMedia(bool),
     SetCrossfadeMs(u32),
     SetSmartCrossfade(bool),
     SetSmartTransitions(bool),
@@ -1243,6 +1240,11 @@ impl Player {
 
     pub fn set_repeat(&self, repeat: Repeat) {
         self.send(Command::SetRepeat(repeat));
+    }
+
+    /// Reconsider the next entry without stopping the current one or changing queue positions.
+    pub fn set_external_media(&self, enabled: bool) {
+        self.send(Command::SetExternalMedia(enabled));
     }
 
     pub fn set_crossfade_ms(&self, ms: u32) {
@@ -2163,6 +2165,10 @@ impl Control {
                 self.queue.lock().expect("queue").repeat = r;
                 self.engine.realign();
             }
+            Command::SetExternalMedia(enabled) => {
+                self.queue.lock().expect("queue").external_media = enabled;
+                self.engine.realign();
+            }
             Command::SetSmartCrossfade(on) => self.engine.set_smart_joins(on),
             Command::SetSmartTransitions(on) => {
                 let mut q = self.queue.lock().expect("queue");
@@ -2670,6 +2676,26 @@ impl Control {
 mod tests {
     use super::*;
     use crate::audio::output::CaptureBackend;
+
+    #[test]
+    fn hidden_entries_stay_in_place_but_are_not_repeated() {
+        let mut q = Queue::new(Arc::new(FileResolver(Default::default())));
+        for id in ["a", "ext-deezer-123", "b"] {
+            let entry = q.make_entry(QueueItem::new(id.into(), None));
+            q.entries.push(entry);
+        }
+        q.external_media = false;
+        assert_eq!(q.after(Some(0)), Some(2));
+        assert_eq!(q.back_from(2), Some(0));
+        q.repeat = Repeat::One;
+        assert_eq!(q.after(Some(1)), Some(2));
+        assert_eq!(q.after(Some(2)), Some(2));
+        assert_eq!(q.skip_from(2), Some(0));
+        q.entries.retain(|e| e.item.id.starts_with("ext-"));
+        assert_eq!(q.after(Some(0)), None);
+        q.external_media = true;
+        assert_eq!(q.after(Some(0)), Some(0));
+    }
 
     #[test]
     fn a_dead_engine_is_reported_and_stays_reported() {

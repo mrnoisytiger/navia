@@ -366,9 +366,22 @@ impl Library {
     pub fn song(&self, id: &str) -> Result<Option<Song>> {
         let by = |id: &str| self.read(|c| fetch_data(c, "SELECT data FROM song WHERE id = ?1", [id]));
         match (by(id)?, renewed(id)) {
+            (None, _) if crate::external::provider(id).is_some() => self.read(|c| fetch_data(c, "SELECT data FROM external_song WHERE id = ?1", [id])),
             (None, Some(new)) => by(&new),
             (found, _) => Ok(found),
         }
+    }
+
+    /// Keep queue and reporting metadata out of library counts and full-text search.
+    pub fn remember_external(&self, song: &Song) -> Result<u32> {
+        if crate::external::provider(&song.id).is_none() {
+            return Err(Error::Sync("expected an external song id".into()));
+        }
+        let data = serde_json::to_string(song).map_err(|e| Error::Sync(e.to_string()))?;
+        self.write_quiet(|tx| {
+            let mut st = tx.prepare_cached("INSERT INTO external_song(id, data) VALUES(?1, ?2) ON CONFLICT(id) DO UPDATE SET data = excluded.data RETURNING rowid")?;
+            Ok(st.query_row([&song.id, &data], |r| r.get(0))?)
+        })
     }
 
     pub fn album(&self, id: &str) -> Result<Option<Album>> {

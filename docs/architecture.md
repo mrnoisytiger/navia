@@ -32,6 +32,15 @@ The GPUI app calls the core directly. The Mac app reaches it through UniFFI bind
   album song's popularity) also come from Deezer.
 - `reporting`: scrobbles and now playing. Reports made offline are sent later. `listenbrainz` optionally sends
   listens directly, with its own bounded, persistent queue so a failure never delays server reports.
+- `external`: recognizes provider IDs returned by the configured Subsonic server. With Settings > External Media
+  on (the default), interactive searches also go to the server, which may forward them to a provider. `getArtist`
+  supplements local credits. Album and artist results stay in memory. `external_song` stores song metadata in the
+  account database for queue restoration and direct reporting, outside library counts and search. Its row IDs use
+  the upper half of the `u32` range. Hiding external media changes queue traversal, not the saved entries. Song,
+  album and artist tags can be hidden independently without changing playback or the scrobbling destination.
+  Provider artwork uses its original cover ID, not a synthesized `ar-` or `al-` library ID. Artist discographies
+  prefer stored releases over matching provider copies; known differing editions, track counts, years and explicit
+  statuses stay separate. A playlist track's primary `artistId` supplies navigation when structured credits are absent.
 - `downloads`, `songcache`: offline downloads, and the cache of played songs.
 - `artwork`, `covers`: cover art on disk, animated covers (`artwork/animated.rs`), and the ready-made playlist
   covers the New Playlist dialog uploads.
@@ -117,7 +126,9 @@ destination follows Private mode and the account's play threshold. Playing-now r
 heard; only counted listens are queued offline, with their original start time. Changing destinations keeps each
 destination's pending listens separate, and retains the token. Disconnecting ListenBrainz or replacing its token
 discards its queued listens; switching accounts or quitting keeps them. Direct reporting does not write server play
-counts. Retries run independently of automatic library sync, checking every 30 seconds
+counts. Restoring a queue resolves external track lengths from saved metadata, so they use the same play threshold.
+A counted listen is marked submitted only after it is queued, and delivery logs omit tokens and track metadata.
+Retries run independently of automatic library sync, checking every 30 seconds
 while ListenBrainz reporting is selected and allowed. Requests use the
 [ListenBrainz API](https://listenbrainz.readthedocs.io/en/latest/users/api/core.html), with a token in the authorization
 header, and respect its rate-limit retry headers.

@@ -10,6 +10,7 @@ use gpui::{AnyElement, Context, FontWeight, MouseButton, SharedString, div, poin
 use crate::color::{Srgb, player_fg, player_fg_dim, player_vivid};
 use crate::persist::{DockView, PlayerMode};
 use crate::shell::{Drag, Layout, Shell};
+use crate::song_links::LinkTarget;
 use crate::theme::size::*;
 use crate::theme::motion;
 use crate::ui::{clock, icon};
@@ -1048,8 +1049,11 @@ impl Shell {
                 Some((image, fade)) => crate::ui::fade_in(crate::ui::image(image).size(t.s(116.0)).rounded_full(), div().size(t.s(116.0)).rounded_full().bg(t.on_art_placeholder()), fade),
                 None => div().size(t.s(116.0)).rounded_full().bg(t.on_art_placeholder()).into_any_element(),
             };
-            // Photo and name together open the artist, when the library knows them.
-            let known = self.artist_of(song.artist_ids.get(i), artist).map(|a| a.id.clone());
+            let target = self.artist_credit_target(song.artist_ids.get(i), artist);
+            let menu_id = match &target {
+                Some(LinkTarget::Artist(id) | LinkTarget::ExternalArtist(id, _)) => Some(id.clone()),
+                _ => None,
+            };
             let group = gpui::SharedString::from(format!("featured-{i}"));
             let person = crate::ui::press_dim(div().id(("featured", i)))
                 .group(group.clone())
@@ -1063,22 +1067,16 @@ impl Shell {
                 .text_center()
                 .line_height(relative(1.25))
                 .child(photo)
-                .child(div().id("name").w_full().line_clamp(2).when(known.is_some(), |d| d.group_hover(group, |s| s.underline())).child(artist.clone()).full_text_tip(&t, artist.clone()));
-            people = people.child(match known {
-                Some(id) => {
-                    let menu_id = id.clone();
-                    person
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.navigate(crate::pages::Route::Artist(id.clone()), cx);
-                        }))
-                        .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.open_artist_menu(menu_id.clone(), event.position, cx);
-                        }))
-                }
-                None => person,
-            });
+                .child(div().id("name").w_full().line_clamp(2).when(target.is_some(), |d| d.group_hover(group, |s| s.underline())).child(artist.clone()).full_text_tip(&t, artist.clone()))
+                .when_some(target, |d, target| d.on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.follow_link(target.clone(), cx);
+                })))
+                .when_some(menu_id, |d, id| d.on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_artist_menu(id.clone(), event.position, cx);
+                })));
+            people = people.child(person);
         }
         let station_playing = self.player.station.clone();
         // The dock color around the row, for its edge fades. GPUI has no masks.

@@ -52,14 +52,15 @@ impl Shell {
         let narrowed = !self.playlist_detail.query.trim().is_empty() || self.playlist_detail.filter != SongFilter::All;
         let column_sort = self.playlist_sort(id);
         let sorted = column_sort.is_some();
-        let complete = all.len() == stored_count && !saving;
+        let visible: Vec<_> = all.iter().copied().enumerate().filter(|(_, row)| self.prefs.external_media || *row < 0x8000_0000).collect();
+        let hidden = visible.len() != all.len();
+        let complete = visible.len() == stored_count && !saving;
         let needle = navia_core::library::text::Needle::new(&self.playlist_detail.query);
         let filter = self.playlist_detail.filter;
         // Each row keeps its stored index, so removing works while sorted or filtered.
-        let mut shown: Vec<(usize, u32)> = all
+        let mut shown: Vec<(usize, u32)> = visible
             .iter()
             .copied()
-            .enumerate()
             .filter(|(_, s)| {
                 let ok = match filter {
                     SongFilter::All => true,
@@ -73,6 +74,7 @@ impl Shell {
             self.sort_places(&mut shown, sort);
         }
         let (places, shown): (Vec<usize>, Vec<u32>) = shown.into_iter().unzip();
+        let all: Vec<_> = visible.into_iter().map(|(_, row)| row).collect();
         self.core_preload_rows(&all);
         let list = self.add_list(all.clone());
         let table = self.add_list(shown.clone());
@@ -93,7 +95,7 @@ impl Shell {
         } else {
             blocks.push(Block::Spacer(ACTIONS_LIST_GAP));
         }
-        let missing = if sorted || narrowed { Vec::new() } else { self.spotify_missing_rows(id) };
+        let missing = if sorted || narrowed || hidden { Vec::new() } else { self.spotify_missing_rows(id) };
         // read ahead, so the edit dialog opens with every switch in place.
         if let Some(core) = self.core.as_ref().filter(|_| editable) {
             core.lib.read_spotify_public(id, false);

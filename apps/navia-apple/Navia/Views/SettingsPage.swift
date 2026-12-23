@@ -45,6 +45,7 @@ struct SettingsPage: View {
 
     @ViewBuilder private var sections: some View {
         playback
+        externalMedia
         appearance
         player
         if !IslandPanels.builtInHoleCamera { island }
@@ -60,6 +61,23 @@ struct SettingsPage: View {
     }
 
     // MARK: Playback
+
+    private var externalMedia: some View {
+        @Bindable var prefs = ExternalMedia.shared
+        return SettingsSection(title: L("External Media")) {
+            externalToggle(L("Show external media"), Binding(get: { prefs.shown }, set: { enabled in
+                prefs.shown = enabled
+                (shell.player as? CorePlayerModel)?.player?.setExternalMedia(enabled: enabled)
+            }))
+            externalToggle(L("Show provider tags on songs"), $prefs.songs).disabled(!prefs.shown)
+            externalToggle(L("Show provider tags on albums"), $prefs.albums).disabled(!prefs.shown)
+            externalToggle(L("Show provider tags on artists"), $prefs.artists).disabled(!prefs.shown)
+        }
+    }
+
+    private func externalToggle(_ label: String, _ value: Binding<Bool>) -> some View {
+        SettingsRow(label: label) { ToggleSwitch(isOn: value, accent: theme.accent, label: label) }
+    }
 
     private var playback: some View {
         SettingsSection(title: L("Playback")) {

@@ -292,6 +292,18 @@ impl Shell {
     }
 
     fn build_page(&mut self, layout: &Layout) -> Vec<Block> {
+        // Provider cards extend page indexes, never the library's own catalog.
+        if !self.prefs.external_media || !matches!(self.route, Route::Search | Route::Artist(_) | Route::ArtistTop(_) | Route::Album(_) | Route::Albums(AlbumScope::Artist(..))) {
+            if let Some(lib) = self.library.as_ref() {
+                let albums = lib.albums();
+                let artists = lib.artists();
+                if self.albums.len() > albums.len() { self.albums = albums; }
+                if self.artists.len() > artists.len() {
+                    self.artists = artists;
+                    self.artist_ids.retain(|_, i| (*i as usize) < self.artists.len());
+                }
+            }
+        }
         self.shelf_counter = 0;
         self.page_countdown = false;
         let m = PageMetrics::of(layout);

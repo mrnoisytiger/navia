@@ -343,7 +343,14 @@ fn migrations() -> Vec<String> {
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         destination BLOB NOT NULL,
         payload TEXT NOT NULL
-    );".to_string()]
+    );".to_string(),
+    // Saved queues use u32 row ids. Reserve the upper half for songs outside the library.
+    "CREATE TABLE external_song (
+        rowid INTEGER PRIMARY KEY AUTOINCREMENT CHECK(rowid BETWEEN 2147483648 AND 4294967295),
+        id TEXT NOT NULL UNIQUE,
+        data TEXT NOT NULL
+    );
+    INSERT INTO sqlite_sequence(name, seq) VALUES('external_song', 2147483647);".to_string()]
 }
 
 const SONG_KEYS: &str = "artist_key = navia_sort_key(coalesce(json_extract(data, '$.displayArtist'), json_extract(data, '$.artist'), '')), album_key = navia_sort_key(coalesce(json_extract(data, '$.album'), ''))";

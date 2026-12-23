@@ -33,6 +33,7 @@ struct SearchPage: View {
 
     /// everything a search depends on; a new key cancels the last search.
     private struct SearchKey: Hashable {
+        let external: Bool
         let query: String
         let sort: SearchSort
         let favoritesOnly: Bool
@@ -40,7 +41,7 @@ struct SearchPage: View {
         let revision: Int
     }
 
-    private var key: SearchKey { SearchKey(query: query, sort: sort, favoritesOnly: favoritesOnly, limit: limit, revision: shell.library.collectionRevision) }
+    private var key: SearchKey { SearchKey(external: (shell.library as? CoreLibraryModel)?.discoverExternal == true, query: query, sort: sort, favoritesOnly: favoritesOnly, limit: limit, revision: shell.library.collectionRevision) }
 
     private struct Grown: Equatable {
         var under = ""
@@ -150,6 +151,11 @@ struct SearchPage: View {
         guard !Task.isCancelled, key == self.key else { return }
         results = found
         resultsFor = key
+        guard key.external, !key.favoritesOnly, let library = shell.library as? CoreLibraryModel else { return }
+        try? await Task.sleep(for: .milliseconds(250))
+        let combined = await library.addingExternal(found, query: key.query, sort: key.sort, limit: key.limit)
+        guard !Task.isCancelled, key == self.key else { return }
+        results = combined
     }
 
     private func askOnline(_ key: OnlineKey) async {

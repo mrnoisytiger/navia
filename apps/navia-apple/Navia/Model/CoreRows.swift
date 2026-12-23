@@ -13,6 +13,8 @@ import NaviaCoreFFI
         return URL(string: "\(scheme)://cover/\(encoded)")
     }
 
+    nonisolated static func artistKey(_ id: String) -> String { externalProvider(id: id) == nil ? "ar-\(id)" : id }
+
     private(set) var core: NaviaCore?
 
     /// Clears everything for a new account, since ids are per server.
@@ -227,7 +229,7 @@ nonisolated extension SongRow {
                   trackNumber: s.track.map(Int.init), hasLyrics: false,
                   isHiRes: (s.bitDepth ?? 0) > 16 || (s.samplingRate ?? 0) > 48_000,
                   rowid: s.rowid,
-                  credits: s.artists.map { FeaturedArtist(name: $0.name, photoURL: CoreArt.url(for: "ar-\($0.id)"), artistID: $0.id) },
+                  credits: s.artists.map { FeaturedArtist(name: $0.name, photoURL: $0.id.isEmpty ? nil : CoreArt.url(for: CoreArt.artistKey($0.id)), artistID: $0.id.isEmpty ? nil : $0.id) },
                   disc: s.disc.map(Int.init), isExplicit: s.explicit, added: s.created)
     }
 }
@@ -238,7 +240,7 @@ nonisolated extension AlbumRow {
                   songCount: Int(a.songCount ?? 0), duration: Int(a.durationSeconds ?? 0), genre: a.genre ?? "",
                   artworkURL: CoreArt.url(for: a.id), tintHex: nil, blurb: "", isFavorite: a.starred,
                   isExplicit: a.explicit, discTitles: Dictionary(a.discTitles.map { (Int($0.disc), $0.title) }, uniquingKeysWith: { a, _ in a }),
-                  credits: a.artists.map { FeaturedArtist(name: $0.name, photoURL: CoreArt.url(for: "ar-\($0.id)"), artistID: $0.id) },
+                  credits: a.artists.map { FeaturedArtist(name: $0.name, photoURL: $0.id.isEmpty ? nil : CoreArt.url(for: CoreArt.artistKey($0.id)), artistID: $0.id.isEmpty ? nil : $0.id) },
                   edition: a.edition, isNewRelease: a.newRelease,
                   releaseDay: a.releaseDay.map(Int.init), addedDay: a.addedDay.map(Int.init))
     }
@@ -264,7 +266,8 @@ nonisolated extension UpcomingAlbum {
 
 nonisolated extension ArtistRow {
     init(core a: NaviaCoreFFI.ArtistRow, bio: String = "") {
-        self.init(id: a.id, name: a.name, photoURL: CoreArt.url(for: "ar-\(a.id)"), tintHex: nil, bio: bio, isFavorite: a.starred)
+        let key = a.coverArt.flatMap { $0.isEmpty ? nil : $0 } ?? CoreArt.artistKey(a.id)
+        self.init(id: a.id, name: a.name, photoURL: CoreArt.url(for: key), tintHex: nil, bio: bio, isFavorite: a.starred)
     }
 }
 

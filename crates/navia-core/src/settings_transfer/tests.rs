@@ -204,7 +204,7 @@ fn all_scrobbling_choices_round_trip_in_the_same_app_slots() {
 
 #[test]
 fn a_file_goes_from_the_mac_to_the_desktop_app_and_back_unchanged() {
-    let mut mac = Home::new(Platform::Mac, json!({}));
+    let mut mac = Home::new(Platform::Mac, json!({"externalMedia": true, "externalAlbumTags": false, "externalArtistTags": true, "externalSongTags": false}));
     mac.import(&SettingsFile::parse(SAMPLE).unwrap());
     assert_eq!(mac.store["outputPolicy"], "device");
     assert_eq!(mac.store[format!("account.{}.privateMode", key())], true);
@@ -217,6 +217,7 @@ fn a_file_goes_from_the_mac_to_the_desktop_app_and_back_unchanged() {
     let k = key();
     assert_eq!(linux.store["accounts"][&k]["private_mode"], true);
     assert_eq!(linux.store["scrobble_choices"][&k], "listenbrainz");
+    assert_eq!(linux.store["external_song_tags"], false);
     assert_eq!(linux.store["accounts"][&k]["list_sorts"], json!({"p1": "added:asc", "liked": "title:desc"}));
     assert_eq!(linux.store["top_nav_chosen"], true);
     assert_eq!(linux.store["translucency_choice"], true, "the Mac's translucency isn't the desktop's");

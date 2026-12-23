@@ -236,6 +236,8 @@ import Observation
     @ObservationIgnored private weak var listSongs: LocalSongsModel?
     /// the artist's albums by release type, asked once for the page.
     @ObservationIgnored private var discography: DiscographyRow?
+    @ObservationIgnored private var artistRows: [AlbumRow]?
+    @ObservationIgnored private var guestIDs = Set<String>()
     @ObservationIgnored private var appearances: Set<UInt32> = []
 
     private(set) var count = 0
@@ -289,6 +291,7 @@ import Observation
     private func rebuild() {
         generation &+= 1
         let generation = generation
+        let external = library.discoverExternal
         let (core, sort, query, filters, scope, part, known) = (core, sort, query, filterSettings, scope, part, discography)
         let reversed = descending != sort.startsDescending
         Task.detached(priority: .userInitiated) { [weak self] in
@@ -296,10 +299,12 @@ import Observation
             var rowids: [UInt32]
             var totalSongs: Int
             var discography = known
+            var merged: [AlbumRow]?
             if case .artist(let id, let section) = scope {
-                if discography == nil { discography = try? await core.artistDiscography(artistId: id) }
+                if discography == nil { discography = try? await core.artistDiscography(artistId: id, external: external) }
                 let shown = section ?? part
-                let wanted = Set((discography?.sections ?? []).filter { shown == nil || DiscographySection($0.section) == shown }.flatMap(\.rowids))
+                let sections = (discography?.sections ?? []).filter { shown == nil || DiscographySection($0.section) == shown }
+                let wanted = Set(sections.flatMap(\.rowids))
                 rowids = core.albumOrder(order: Self.orderBy(sort), query: query, filters: filters, artistId: nil).rowids.filter { wanted.contains($0) }
                 // the release day orders an artist's albums within a year too.
                 if sort == .year {
@@ -308,6 +313,24 @@ import Observation
                 }
                 if reversed { rowids.reverse() }
                 totalSongs = core.albumsByRowid(rowids: rowids).reduce(0) { $0 + Int($1.songCount ?? 0) }
+                if external, filters.isEmpty {
+                    let albums = sections.flatMap(\.albums)
+                    let extra = albums.filter { $0.rowid == nil && (query.isEmpty || $0.name.localizedStandardContains(query)) }
+                    if !extra.isEmpty {
+                        let local = Dictionary(albums.compactMap { album in album.rowid.map { ($0, album) } }, uniquingKeysWith: { first, _ in first })
+                        var rows = (rowids.compactMap { local[$0] } + extra).map { AlbumRow(core: $0) }
+                        if sort == .year || sort == .name {
+                            rows.sort { a, b in
+                                let (first, second) = reversed ? (b, a) : (a, b)
+                                if sort == .name { return first.name.localizedStandardCompare(second.name) == .orderedAscending }
+                                if first.year != second.year { return (first.year ?? 0) > (second.year ?? 0) }
+                                return (first.releaseDay ?? 0) > (second.releaseDay ?? 0)
+                            }
+                        }
+                        merged = rows
+                        totalSongs = rows.reduce(0) { $0 + $1.songCount }
+                    }
+                }
             } else {
                 let list = core.albumOrder(order: Self.orderBy(sort), query: query, filters: filters, artistId: nil)
                 rowids = reversed ? list.rowids.reversed() : list.rowids
@@ -315,16 +338,19 @@ import Observation
             }
             let position = Dictionary(rowids.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
             let found = discography
+            let artistRows = merged
             await MainActor.run {
                 guard let self, generation == self.generation else { return }
                 self.discography = found
+                self.artistRows = artistRows
                 let sections = found?.sections ?? []
+                self.guestIDs = Set(sections.filter { $0.section == .appearsOn }.flatMap(\.albums).map(\.id))
                 self.appearances = Set(sections.filter { $0.section == .appearsOn }.flatMap(\.rowids))
                 let parts = sections.map { DiscographySection($0.section) }
                 if self.parts != parts { self.parts = parts }
                 self.order = rowids
                 self.position = position
-                self.count = rowids.count
+                self.count = artistRows?.count ?? rowids.count
                 self.isLoading = false
                 self.totalSongs = totalSongs
                 self.revision &+= 1
@@ -365,11 +391,13 @@ import Observation
 
     func isAppearance(at index: Int) -> Bool {
         _ = revision
+        if let artistRows { return artistRows.indices.contains(index) && guestIDs.contains(artistRows[index].id) }
         return order.indices.contains(index) && appearances.contains(order[index])
     }
 
     func album(at index: Int) -> AlbumRow? {
         _ = revision
+        if let artistRows { return artistRows.indices.contains(index) ? library.inList(artistRows[index]) : nil }
         versions.read(index)
         guard order.indices.contains(index) else { return nil }
         if let row = cache.row(order[index]) { return library.inList(row) }

@@ -85,7 +85,7 @@ impl Shell {
     }
 
     pub fn artist_menu_rows(&self, id: &SharedString) -> Vec<MenuRow> {
-        let Some(artist) = self.artists.iter().find(|a| &a.id == id).cloned() else { return Vec::new() };
+        let Some(artist) = self.artist_for_page(id) else { return Vec::new() };
         let starred = self.artist_starred(&artist.id);
         let (star, radio, songs) = (artist.id.clone(), artist.id.clone(), artist.id.clone());
         let fetch: PickedSongs = Rc::new(move |this, act, cx| {
@@ -169,7 +169,8 @@ impl Shell {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let songs = this.library.as_ref().map(|l| l.stored_playlist_songs(&id)).unwrap_or_default();
+                let mut songs = this.library.as_ref().map(|l| l.stored_playlist_songs(&id)).unwrap_or_default();
+                if !this.prefs.external_media { songs.retain(|r| *r < 0x8000_0000); }
                 act(this, songs, cx);
             });
         })

@@ -268,7 +268,7 @@ private struct PlaylistHeader: View {
     let songs: any SongsViewModel
 
     var body: some View {
-        let tracks = songs.entireList()
+        let tracks = ExternalMedia.shared.visible(songs.entireList())
         VStack(alignment: .leading, spacing: T.headActionsGap) {
             CoverHead(title: playlist.name) {
                 PlaylistCover(playlist: playlist, animates: true)

@@ -469,8 +469,11 @@ private struct MiniSongRow: View {
                 .allowsHitTesting(false)
         } text: {
             VStack(alignment: .leading, spacing: 0) {
-                TitledText(title: song.title, explicit: song.isExplicit, size: T.textMD, weight: T.rowTitleWeight)
-                    .foregroundStyle((song.id == shell.player.current?.id ? shell.theme.accentSoft : T.t1).color)
+                HStack(spacing: T.rSM) {
+                    TitledText(title: song.title, explicit: song.isExplicit, size: T.textMD, weight: T.rowTitleWeight)
+                        .foregroundStyle((song.id == shell.player.current?.id ? shell.theme.accentSoft : T.t1).color)
+                    ProviderTag(id: song.id)
+                }
                     .allowsHitTesting(false)
                 LinkedText(pieces: subtitle, shell: shell) { selection.click(index, modifiers: $0) }
                     .font(.navia(T.textMD)).foregroundStyle(ink.t2.color)
@@ -555,7 +558,10 @@ struct StillSongRows<Trailing: View>: View {
                         ArtworkView(url: song.artworkURL, size: .square(T.thumb))
                             .clipShape(RoundedRectangle(cornerRadius: T.rSM, style: .continuous))
                         VStack(alignment: .leading, spacing: 0) {
-                            TitledText(title: song.title, explicit: song.explicit, size: T.textMD, weight: T.rowTitleWeight).foregroundStyle(T.t1.color)
+                            HStack(spacing: T.rSM) {
+                                TitledText(title: song.title, explicit: song.explicit, size: T.textMD, weight: T.rowTitleWeight).foregroundStyle(T.t1.color)
+                                ProviderTag(id: song.id)
+                            }
                             Text(song.album.isEmpty ? song.artist : "\(song.artist) • \(song.album)")
                                 .font(.navia(T.textMD)).foregroundStyle(T.t2.color).lineLimit(1).truncationMode(.tail)
                         }
@@ -600,8 +606,11 @@ struct WideSongRow: View {
         HStack(spacing: T.px(12)) {
             art()
             VStack(alignment: .leading, spacing: T.px(1)) {
-                TitledText(title: song.title, explicit: song.isExplicit, size: T.textMD, weight: T.rowTitleWeight)
-                    .foregroundStyle(T.tEm.color)
+                HStack(spacing: T.rSM) {
+                    TitledText(title: song.title, explicit: song.isExplicit, size: T.textMD, weight: T.rowTitleWeight)
+                        .foregroundStyle(T.tEm.color)
+                    ProviderTag(id: song.id)
+                }
                 LinkedText(pieces: LinkPiece.artist(song), shell: shell).font(.navia(T.textMD)).foregroundStyle(ink.t2.color)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

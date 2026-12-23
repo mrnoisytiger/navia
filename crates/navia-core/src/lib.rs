@@ -22,6 +22,7 @@ pub mod engine;
 pub mod global_keys;
 pub mod internet_radio;
 pub mod error;
+pub mod external;
 pub mod lanyard;
 pub mod library;
 pub mod listen_along;

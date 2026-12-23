@@ -82,24 +82,40 @@ impl Sender {
         self.sink.reports_online() && self.retry_at.lock().expect("listen retry").is_none_or(|at| at <= Instant::now())
     }
 
-    async fn send(&self, body: String) -> bool {
+    async fn send(&self, body: String, counted: bool) -> bool {
         if !self.ready() {
             return false;
         }
         let response = self.http.post(&self.url).header(CONTENT_TYPE, "application/json").body(body).send().await;
-        let Ok(response) = response else { return false };
-        if response.status().as_u16() == 429 || response.headers().get("x-ratelimit-remaining").is_some_and(|v| v == "0") {
+        let Ok(response) = response else {
+            if counted {
+                tracing::warn!("couldn't reach ListenBrainz; counted listens are still queued");
+            }
+            return false;
+        };
+        let status = response.status();
+        if status.as_u16() == 429 || response.headers().get("x-ratelimit-remaining").is_some_and(|v| v == "0") {
             let seconds = ["retry-after", "x-ratelimit-reset-in"].into_iter()
                 .find_map(|name| response.headers().get(name)?.to_str().ok()?.parse::<u64>().ok()).unwrap_or(60).max(1);
             *self.retry_at.lock().expect("listen retry") = Instant::now().checked_add(Duration::from_secs(seconds));
         }
         // A malformed listen must not block later plays.
-        response.status().is_success() || matches!(response.status().as_u16(), 400 | 413 | 422)
+        let rejected = matches!(status.as_u16(), 400 | 413 | 422);
+        if counted {
+            if status.is_success() {
+                tracing::info!(%status, "ListenBrainz accepted a counted listen");
+            } else if rejected {
+                tracing::warn!(%status, "ListenBrainz rejected a counted listen; discarding it");
+            } else {
+                tracing::warn!(%status, "ListenBrainz did not accept a counted listen; it is still queued");
+            }
+        }
+        status.is_success() || rejected
     }
 
     async fn drain(&self) {
         while let Ok(Some((seq, body))) = self.library.next_listen(&self.destination) {
-            if !self.send(body).await || self.library.remove_listen(seq).is_err() {
+            if !self.send(body, true).await || self.library.remove_listen(seq).is_err() {
                 break;
             }
         }
@@ -129,7 +145,7 @@ impl Connection {
         } else {
             self.stop_playing();
             let sender = self.sender.clone();
-            self.playing = Some(tokio::spawn(async move { sender.send(body).await; }));
+            self.playing = Some(tokio::spawn(async move { sender.send(body, false).await; }));
         }
         true
     }
@@ -254,6 +270,71 @@ mod tests {
         assert_eq!(value["listen_type"], "playing_now");
         assert!(value["payload"][0].get("listened_at").is_none());
         assert_eq!(value["payload"][0]["track_metadata"]["artist_name"], "Named Artist");
+    }
+
+    #[tokio::test]
+    async fn external_queue_survives_reopen_and_reports_without_a_library_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("library.sqlite");
+        let db = library(file.clone());
+        let mut track = Song { id: "ext-tidal-song-123".into(), duration: Some(200), ..song() };
+        let row = db.remember_external(&track).unwrap();
+        assert!(row > i32::MAX as u32);
+        track.title = "Updated".into();
+        assert_eq!(db.remember_external(&track).unwrap(), row);
+        drop(db);
+        let db = Library::open(&LibraryConfig { path: file }).unwrap();
+        assert_eq!(db.counts().unwrap().songs, 1);
+        let ids = vec![track.id.clone(), "s1".into(), track.id.clone()];
+        let rows = db.song_rowids(&ids).unwrap();
+        assert_eq!(db.song_ids_by_rowid(&rows).unwrap(), ids);
+        assert_eq!(db.songs_by_rowid(&rows).unwrap()[0].1.title, "Updated");
+        let lengths = db.durations_by_id(&ids).unwrap();
+        let duration = Duration::from_millis(lengths.get(&track.id).copied().unwrap_or(0));
+        let reporter = PlayReporter::with_store(Arc::new(Sink { allowed: true, online: false }), Arc::new(db.clone()));
+        reporter.set_scrobble_mode(ScrobbleMode::ListenBrainz);
+        reporter.set_listenbrainz(Some("test-token".into()));
+        reporter.track_started(TrackPlay { song_id: track.id, duration, started_at_ms: 1_700_000_000_000 }).await;
+        let destination = Sha256::digest(b"test-token");
+        reporter.advance(Duration::from_secs(119)).await;
+        assert!(db.next_listen(&destination).unwrap().is_none());
+        reporter.advance(Duration::from_secs(1)).await;
+        assert!(db.next_listen(&destination).unwrap().is_some(), "an external track restored by ID should count");
+        reporter.advance(Duration::from_secs(1)).await;
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/1/submit-listens")).and(header("authorization", "Token test-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "ok"}))).expect(1).mount(&server).await;
+        let mut connection = Connection::new("test-token", db.clone(), Arc::new(Sink { allowed: true, online: true })).unwrap();
+        Arc::get_mut(&mut connection.sender).unwrap().url = format!("{}/1/submit-listens", server.uri());
+        connection.sender.drain().await;
+        assert!(db.next_listen(&destination).unwrap().is_none());
+        let requests = server.received_requests().await.unwrap();
+        let body = requests[0].body_json::<Value>().unwrap();
+        assert_eq!(body["listen_type"], "single");
+        assert_eq!(body["payload"][0]["listened_at"], 1_700_000_000);
+        assert_eq!(body["payload"][0]["track_metadata"]["track_name"], "Updated");
+    }
+
+    #[tokio::test]
+    async fn counted_listen_retries_if_external_metadata_arrives_late() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = library(dir.path().join("library.sqlite"));
+        let track = Song { id: "ext-tidal-song-456".into(), duration: Some(200), ..song() };
+        let reporter = PlayReporter::with_store(Arc::new(Sink { allowed: true, online: false }), Arc::new(db.clone()));
+        reporter.set_scrobble_mode(ScrobbleMode::ListenBrainz);
+        reporter.set_listenbrainz(Some("test-token".into()));
+        reporter.track_started(TrackPlay { song_id: track.id.clone(), duration: Duration::from_secs(200), started_at_ms: 1_700_000_000_000 }).await;
+        reporter.advance(Duration::from_secs(120)).await;
+        let destination = Sha256::digest(b"test-token");
+        assert!(db.next_listen(&destination).unwrap().is_none());
+        db.remember_external(&track).unwrap();
+        reporter.advance(Duration::from_secs(1)).await;
+        let (seq, body) = db.next_listen(&destination).unwrap().expect("persisted metadata should let the listen count");
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["payload"][0]["listened_at"], 1_700_000_000);
+        reporter.advance(Duration::from_secs(1)).await;
+        db.remove_listen(seq).unwrap();
+        assert!(db.next_listen(&destination).unwrap().is_none());
     }
 
     #[tokio::test]

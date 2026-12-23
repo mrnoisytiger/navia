@@ -39,7 +39,7 @@ impl Shell {
     /// Secondary text after the title, such as whose albums a "See all" page shows.
     pub fn page_title_detail(&self) -> Option<SharedString> {
         match &self.route {
-            Route::Albums(AlbumScope::Artist(id, _)) => self.artists.iter().find(|a| &a.id == id).map(|a| a.name.clone()),
+            Route::Albums(AlbumScope::Artist(id, _)) => self.artist_for_page(id).map(|a| a.name),
             Route::Albums(AlbumScope::All) => self.albums_title_detail(),
             Route::Artists => self.artists_title_detail(),
             Route::Genres => self.genres_title_detail(),

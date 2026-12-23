@@ -1,6 +1,5 @@
 //! Artist, album and genre text in song rows as links. Hovering underlines the text and a
-//! click opens that page. Ctrl or Shift clicks still extend the selection. Text the library
-//! can't resolve stays plain.
+//! click opens that page. Ctrl or Shift clicks still extend the selection. Unresolved text stays plain.
 
 use gpui::prelude::*;
 use crate::ui::{FullTextTip, LinkCursor};
@@ -15,6 +14,7 @@ use crate::view_menu::{MenuRow, Submenu};
 #[derive(Clone, Debug, PartialEq)]
 pub enum LinkTarget {
     Artist(SharedString),
+    ExternalArtist(SharedString, SharedString),
     ArtistTop(SharedString),
     Album(SharedString),
     Genre(SharedString),
@@ -111,6 +111,7 @@ impl Shell {
     pub fn follow_link(&mut self, target: LinkTarget, cx: &mut Context<Self>) {
         match target {
             LinkTarget::Artist(id) => self.navigate(Route::Artist(id), cx),
+            LinkTarget::ExternalArtist(id, name) => self.open_credited_artist(id, name, cx),
             LinkTarget::ArtistTop(id) => self.navigate(Route::ArtistTop(id), cx),
             LinkTarget::Album(id) => self.navigate(Route::Album(id), cx),
             LinkTarget::Genre(name) => self.open_genre(name, cx),
@@ -123,7 +124,7 @@ impl Shell {
         self.mini_follow_link(cx);
     }
 
-    /// comma-separated; each a link when the library knows them.
+    /// comma-separated, with links to known artists or provider IDs.
     pub fn artist_links(&mut self, key: (&'static str, usize), song: &Song, color: Hsla, cx: &mut Context<Self>) -> AnyElement {
         let pieces = self.song_artist_pieces(song);
         self.link_list(key, pieces, color, 1, cx)
@@ -153,10 +154,26 @@ impl Shell {
             if k > 0 {
                 pieces.push((SharedString::from(", "), None));
             }
-            let target = self.artist_of(song.artist_ids.get(k), &name).map(|a| LinkTarget::Artist(a.id.clone()));
+            let target = self.artist_credit_target(song.artist_ids.get(k), &name);
             pieces.push((name, target));
         }
         pieces
+    }
+
+    pub fn artist_credit_target(&self, id: Option<&SharedString>, name: &SharedString) -> Option<LinkTarget> {
+        if let Some(id) = id.filter(|id| navia_core::external::provider(id).is_some()) {
+            return self.prefs.external_media.then(|| LinkTarget::ExternalArtist(id.clone(), name.clone()));
+        }
+        self.artist_of(id, name).map(|a| LinkTarget::Artist(a.id.clone()))
+    }
+
+    fn open_credited_artist(&mut self, id: SharedString, name: SharedString, cx: &mut Context<Self>) {
+        if self.prefs.external_media && !name.trim().is_empty() && navia_core::external::provider(&id).is_some()
+            && let Some(core) = &self.core
+        {
+            core.lib.remember_external_artist_credit(&id, &name);
+        }
+        self.navigate(Route::Artist(id), cx);
     }
 
     /// an upcoming album's artist, the library's own it was found for.
@@ -314,13 +331,14 @@ fn pieces_in(text: &SharedString, credits: &[(SharedString, SharedString)], know
 }
 
 impl Shell {
-    /// the library artists a credit's pieces link to, each once, in order.
+    /// the artists a credit's pieces link to, each once, in order.
     pub fn linked_artists(&self, pieces: &[LinkPiece]) -> Vec<(SharedString, SharedString)> {
         let mut seen = std::collections::HashSet::new();
         pieces
             .iter()
             .filter_map(|(name, target)| match target {
                 Some(LinkTarget::Artist(id)) if seen.insert(id.clone()) => Some((self.artist_of(Some(id), name).map_or_else(|| name.clone(), |a| a.name.clone()), id.clone())),
+                Some(LinkTarget::ExternalArtist(id, name)) if seen.insert(id.clone()) => Some((name.clone(), id.clone())),
                 _ => None,
             })
             .collect()
@@ -329,11 +347,11 @@ impl Shell {
     /// "Go to Artist": straight there for one artist, a submenu for several.
     pub fn go_to_artist_row(&self, credited: Vec<(SharedString, SharedString)>, fallback: Option<SharedString>) -> Option<MenuRow> {
         if credited.len() > 1 {
-            let items = credited.into_iter().map(|(name, id)| MenuRow::plain(name, move |this, cx| this.navigate(Route::Artist(id.clone()), cx))).collect();
+            let items = credited.into_iter().map(|(name, id)| MenuRow::plain(name.clone(), move |this, cx| this.open_credited_artist(id.clone(), name.clone(), cx))).collect();
             return Some(MenuRow::submenu(tr("Go to Artist"), "microphone-stage-regular", Submenu { lead: Vec::new(), items, find: None, empty: None }));
         }
-        let id = credited.into_iter().next().map(|(_, id)| id).or(fallback)?;
-        Some(MenuRow::item(tr("Go to Artist"), "microphone-stage-regular", move |this, cx| this.navigate(Route::Artist(id.clone()), cx)))
+        let (name, id) = credited.into_iter().next().or_else(|| fallback.map(|id| (SharedString::default(), id)))?;
+        Some(MenuRow::item(tr("Go to Artist"), "microphone-stage-regular", move |this, cx| this.open_credited_artist(id.clone(), name.clone(), cx)))
     }
 }
 

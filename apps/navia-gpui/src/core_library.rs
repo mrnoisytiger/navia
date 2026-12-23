@@ -1218,6 +1218,13 @@ impl CoreLibrary {
                     *artist_plays.entry(id.clone()).or_default() += plays;
                     artist_albums.entry(id.clone()).or_default().push(i as u32);
                 }
+                Self::display_album(a, plays)
+            })
+            .collect();
+        self.finish_catalog(albums, artist_plays, artist_albums)
+    }
+
+    fn display_album(a: navia_core::client::Album, plays: u32) -> Album {
                 let release_day = navia_core::upcoming::release_day(&a);
                 Album {
                     id: a.id.into(),
@@ -1240,8 +1247,9 @@ impl CoreLibrary {
                     disc_titles: a.disc_titles.iter().filter(|d| d.disc > 0 && !d.title.trim().is_empty()).map(|d| (d.disc as u32, SharedString::from(d.title.clone()))).collect(),
                     release_day,
                 }
-            })
-            .collect();
+    }
+
+    fn finish_catalog(&self, albums: Vec<Album>, artist_plays: HashMap<String, u32>, mut artist_albums: HashMap<String, Vec<u32>>) -> Catalog {
         // Cards name an album's edition when another by the same artist has the same name.
         let mut albums = albums;
         {
@@ -1275,6 +1283,67 @@ impl CoreLibrary {
         let genre_page = self.db.genre_page().map_err(|e| eprintln!("navia: couldn't read genres: {e}")).unwrap_or_default();
         let genre_page = Arc::new(GenrePage::from_core(genre_page, |c| album_index.get(&c.id).copied()));
         Catalog { albums: Arc::new(albums), artists: Arc::new(artists), artist_albums, artist_index, album_index, genre_page }
+    }
+
+    pub fn external_search(&self, query: &str, limit: u32) -> Option<(Vec<Artist>, Vec<Album>, Vec<u32>)> {
+        let key = format!("external:{limit}:{query}");
+        {
+            let mut state = self.remote.lock().unwrap();
+            if state.external_query == key { return state.external_results.clone(); }
+            state.external_query = key.clone();
+            state.external_results = None;
+        }
+        let (client, db, remote, query) = (self.client.clone(), self.db.clone(), self.remote.clone(), query.to_owned());
+        self.fetch_remote(key.clone(), move || async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            if remote.lock().unwrap().external_query != key { return; }
+            let (artists, albums, songs) = client.external_search(&query, limit, None).await.unwrap_or_default();
+            let artists = artists.into_iter().map(Self::display_external_artist).collect();
+            let albums = albums.into_iter().map(|a| Self::display_album(a, 0)).collect();
+            let rows = songs.iter().filter_map(|s| db.remember_external(s).ok()).collect();
+            let mut state = remote.lock().unwrap();
+            if state.external_query == key { state.external_results = Some((artists, albums, rows)); }
+        });
+        None
+    }
+
+    fn display_external_artist(a: navia_core::client::Artist) -> Artist {
+        let image = a.cover_art.filter(|c| !c.trim().is_empty()).map_or_else(|| a.id.clone(), |c| format!("cover:{c}"));
+        Artist { id: a.id.into(), name: a.name.into(), image: Some(image.into()), plays: 0, starred: a.starred.is_some(), performer: true }
+    }
+
+    pub fn remember_external_artist_credit(&self, id: &str, name: &str) {
+        let mut remote = self.remote.lock().unwrap();
+        remote.external_artists.entry(id.to_string()).or_default().artist.get_or_insert_with(|| {
+            Self::display_external_artist(navia_core::client::Artist { id: id.to_string(), name: name.to_string(), ..Default::default() })
+        });
+    }
+
+    pub fn external_artist(&self, id: &str) -> Option<Artist> {
+        self.remote.lock().unwrap().external_artists.get(id)?.artist.clone()
+    }
+
+    pub fn fetch_external_artist(&self, id: &str) -> bool {
+        if !external_allowed() || self.remote.lock().unwrap().external_artists.get(id).is_some_and(|a| a.fetched) {
+            return false;
+        }
+        let (client, remote, id) = (self.client.clone(), self.remote.clone(), id.to_string());
+        self.fetch_remote(format!("external-artist:{id}"), move || async move {
+            let found = client.artist(&id).await.ok();
+            let mut remote = remote.lock().unwrap();
+            let entry = remote.external_artists.entry(id.clone()).or_default();
+            if let Some(mut found) = found {
+                found.id = id;
+                if found.name.trim().is_empty() && let Some(artist) = &entry.artist {
+                    found.name = artist.name.to_string();
+                }
+                if !found.name.trim().is_empty() {
+                    entry.artist = Some(Self::display_external_artist(found));
+                }
+            }
+            entry.fetched = true;
+        });
+        true
     }
 
     /// Fetches one server answer in the background and tells the shell when it lands, so nothing
@@ -1520,6 +1589,10 @@ impl CoreLibrary {
     }
 
     fn cover_id(&self, id: &str) -> String {
+        let direct = id.strip_prefix("cover:");
+        if let Some(cover) = navia_core::external::cover_id(direct.unwrap_or(id)).or(direct) {
+            return cover.to_string();
+        }
         if id.starts_with("ar-") || id.starts_with("pl-") {
             return id.to_string();
         }
@@ -1751,6 +1824,10 @@ struct Catalog {
 
 #[derive(Default)]
 struct Remote {
+    external_query: String,
+    external_results: Option<(Vec<Artist>, Vec<Album>, Vec<u32>)>,
+    external_artists: HashMap<String, ExternalArtist>,
+    external_tracks: HashMap<String, Vec<AlbumTrack>>,
     pending: HashSet<String>,
     top: HashMap<String, Vec<u32>>,
     similar: HashMap<String, Vec<u32>>,
@@ -1795,6 +1872,12 @@ struct Remote {
     portraits: HashMap<(String, u32), Option<Portrait>>,
     /// artists' logos for pages without a banner, by artist and size.
     logos: HashMap<(String, u32), Option<navia_core::apple_music::art::ArtImage>>,
+}
+
+#[derive(Default)]
+struct ExternalArtist {
+    artist: Option<Artist>,
+    fetched: bool,
 }
 
 /// an answer from an older generation (a rebuild, the Deezer switch) shows while it's asked again.
@@ -1849,7 +1932,11 @@ pub fn song_from_core(s: CoreSong) -> Song {
     to_song(s)
 }
 
-fn to_song(s: CoreSong) -> Song {
+fn to_song(mut s: CoreSong) -> Song {
+    if let Some(credit) = navia_core::external::song_artist_credit(&s) {
+        s.artists = vec![credit];
+    }
+    s.artists.retain(|a| !a.name.trim().is_empty());
     let artist = s.artist_line().unwrap_or_default();
     let (artists, artist_art): (Vec<SharedString>, Vec<SharedString>) = if s.artists.is_empty() {
         (vec![SharedString::from(artist.clone())], vec![])
@@ -2026,6 +2113,20 @@ impl Library for CoreLibrary {
     }
 
     fn album_tracks(&self, album_id: &str) -> Vec<AlbumTrack> {
+        if navia_core::external::provider(album_id).is_some() {
+            if let Some(tracks) = self.remote.lock().unwrap().external_tracks.get(album_id) { return tracks.clone(); }
+            let (client, db, remote, id) = (self.client.clone(), self.db.clone(), self.remote.clone(), album_id.to_owned());
+            self.fetch_remote(format!("external-album:{id}"), move || async move {
+                let tracks = client.album(&id).await.map(|album| album.song.iter().filter_map(|s| Some(AlbumTrack {
+                    song: db.remember_external(s).ok()?,
+                    number: s.track.map(|n| n.max(0) as u32),
+                    disc: s.disc_number.unwrap_or(1).max(0) as u32,
+                    hi_res: s.bit_depth.unwrap_or(0) > 16 || s.sampling_rate.unwrap_or(0) > 48_000,
+                })).collect()).unwrap_or_default();
+                remote.lock().unwrap().external_tracks.insert(id, tracks);
+            });
+            return Vec::new();
+        }
         self.db
             .album_rows(album_id)
             .unwrap_or_default()
@@ -2204,7 +2305,12 @@ impl Library for CoreLibrary {
 
     fn stored_playlist_songs(&self, playlist_id: &str) -> Vec<u32> {
         let Some(playlist) = self.db.playlist(playlist_id).ok().flatten() else { return Vec::new() };
-        let ids: Vec<String> = playlist.entry.into_iter().map(|s| s.id).collect();
+        let ids: Vec<String> = playlist.entry.into_iter().map(|s| {
+            if navia_core::external::provider(&s.id).is_some() && self.db.song(&s.id).ok().flatten().is_none() {
+                let _ = self.db.remember_external(&s);
+            }
+            s.id
+        }).collect();
         self.db.song_rowids(&ids).unwrap_or_default()
     }
 
@@ -2294,44 +2400,55 @@ impl Library for CoreLibrary {
         self.db.essential_songs(artist_id, taste::local_day(taste::now_unix())).unwrap_or_default()
     }
 
-    fn artist_discography(&self, artist_id: &str) -> Option<Discography> {
+    fn artist_discography(&self, artist_id: &str, external: bool, albums: &mut Arc<Vec<Album>>) -> Option<Discography> {
+        let key = format!("{external}:{artist_id}");
         let (answer, wanted) = {
             let remote = self.remote.lock().unwrap();
-            match remote.discography.get(artist_id) {
+            match remote.discography.get(&key) {
                 Some(found) => (Some(found.clone()), false),
-                None => (remote.discography_stale.get(artist_id).cloned(), true),
+                None => (remote.discography_stale.get(&key).cloned(), true),
             }
         };
         if wanted {
             let (client, db, remote, id) = (self.client.clone(), self.db.clone(), self.remote.clone(), artist_id.to_string());
             let use_server = discography::server_list_allowed(read_only_run());
-            self.fetch_remote(format!("discography:{artist_id}"), move || async move {
-                match discography::artist_discography(&client, &db, &id, use_server).await {
+            self.fetch_remote(format!("discography:{key}"), move || async move {
+                match discography::artist_discography_with_external(&client, &db, &id, use_server, external).await {
                     Ok(found) => {
                         let mut remote = remote.lock().unwrap();
-                        remote.discography_stale.remove(&id);
-                        remote.discography.insert(id, found);
+                        remote.discography_stale.remove(&key);
+                        remote.discography.insert(key, found);
                     }
                     Err(e) => {
                         // Store an answer, old or empty, so the page doesn't ask again on every redraw.
                         eprintln!("navia: couldn't list an artist's albums: {e}");
                         let mut remote = remote.lock().unwrap();
-                        let kept = remote.discography_stale.remove(&id).unwrap_or_else(|| discography::group(&id, Vec::new(), discography::DiscographySource::Library, 0));
-                        remote.discography.insert(id, kept);
+                        let kept = remote.discography_stale.remove(&key).unwrap_or_else(|| discography::group(&id, Vec::new(), discography::DiscographySource::Library, 0));
+                        remote.discography.insert(key, kept);
                     }
                 }
             });
         }
         let catalog = self.catalog();
-        answer.map(|found| Discography {
+        let found = answer?;
+        let mut extra = HashMap::new();
+        for a in found.external_albums {
+            let index = albums.iter().position(|item| item.id.as_ref() == a.id).unwrap_or_else(|| {
+                Arc::make_mut(albums).push(Self::display_album(a.clone(), 0));
+                albums.len() - 1
+            });
+            extra.insert(a.id, index as u32);
+        }
+        let index = |id: &String| catalog.album_index.get(id).or_else(|| extra.get(id)).copied();
+        Some(Discography {
             sections: found
                 .sections
                 .into_iter()
-                .map(|(s, albums)| (s, albums.iter().filter_map(|a| catalog.album_index.get(&a.id).copied()).collect::<Vec<u32>>()))
+                .map(|(s, albums)| (s, albums.iter().filter_map(|a| index(&a.id)).collect::<Vec<u32>>()))
                 .filter(|(_, list)| !list.is_empty())
                 .collect(),
-            newest: found.newest.iter().filter_map(|a| catalog.album_index.get(&a.id).copied()).collect(),
-            latest: found.latest.and_then(|a| catalog.album_index.get(&a.id).copied()),
+            newest: found.newest.iter().filter_map(|a| index(&a.id)).collect(),
+            latest: found.latest.and_then(|a| index(&a.id)),
         })
     }
 

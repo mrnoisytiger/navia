@@ -1724,6 +1724,7 @@ final class SongCell: NSTableCellView {
     private var hasHeat = false
     private var hovered = false
     private let explicit = ExplicitBadgeView()
+    private let provider = SongCell.makeLabel()
     private var isExplicit = false
     private var missingNote: (title: String, note: String)?
     private let download = SongCell.makeAction("arrow.down", label: L("Download"))
@@ -1791,6 +1792,13 @@ final class SongCell: NSTableCellView {
         thumb.layer?.backgroundColor = T.panel2.ns.cgColor
         thumb.imageScaling = .scaleProportionallyUpOrDown
         name.font = .systemFont(ofSize: T.textMD, weight: T.rowTitleWeight.ns)
+        provider.font = .systemFont(ofSize: T.badgeText, weight: T.labelWeight.ns)
+        provider.textColor = T.explicitInk.ns
+        provider.alignment = .center
+        provider.wantsLayer = true
+        provider.layer?.backgroundColor = T.explicitFill.ns.cgColor
+        provider.layer?.cornerRadius = T.rSM
+        addSubview(provider)
         time.font = .monospacedDigitSystemFont(ofSize: T.textMD, weight: T.bodyWeight.ns)
         plays.font = .monospacedDigitSystemFont(ofSize: T.textMD, weight: T.bodyWeight.ns)
         plays.alignment = .right
@@ -1838,6 +1846,7 @@ final class SongCell: NSTableCellView {
         isFavorite = song.isFavorite
         isDownloaded = song.isDownloaded
         name.stringValue = song.title
+        provider.stringValue = ExternalMedia.shared.shown && ExternalMedia.shared.songs ? externalProvider(id: song.id) ?? "" : ""
         time.stringValue = clock(Double(song.duration))
         artist.stringValue = song.artist
         album.stringValue = song.album
@@ -1879,6 +1888,7 @@ final class SongCell: NSTableCellView {
     /// empties the cell for `row`, so a reused cell doesn't show another song.
     func clear(row: Int) {
         self.row = row
+        provider.stringValue = ""
         [name, artist, album, genre, added, plays, time, number].forEach { $0.stringValue = "" }
         isExplicit = false
         missingNote = nil
@@ -2050,6 +2060,13 @@ final class SongCell: NSTableCellView {
             explicitFrame = NSRect(x: nameFrame.minX + 2, y: top + line + (line - side) / 2, width: side, height: side)
             artist.isHidden = false
             artist.settle(NSRect(x: nameFrame.minX + mark, y: top + line + (line - lineHeight) / 2, width: max(0, nameFrame.width - mark), height: lineHeight))
+        }
+        let tagWidth = ceil(provider.attributedStringValue.size().width) + T.rSM * 2
+        provider.isHidden = provider.stringValue.isEmpty || nameFrame.width < tagWidth * 2
+        if !provider.isHidden {
+            nameFrame.size.width -= tagWidth + T.rSM
+            let tagHeight = ceil(provider.intrinsicContentSize.height)
+            provider.settle(NSRect(x: nameFrame.maxX + T.rSM, y: (h - tagHeight) / 2, width: tagWidth, height: tagHeight))
         }
         // The explicit mark follows the title, and a long title truncates before it.
         if !twoLine { explicit.isHidden = !isExplicit || name.isHidden }

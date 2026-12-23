@@ -171,10 +171,32 @@ impl Shell {
         }
         let grown = self.search_grown(&format!("{needle}\u{1}{scope:?}\u{1}{fav_only}"));
         let limit = if all { SEARCH_LIMIT } else { (SEARCH_SCOPE_PAGE * grown.pages) as u32 };
+        let mut core = self.core_search(&self.search_query, limit);
+        if self.prefs.external_media && !self.is_offline() && !fav_only && scope != SearchScope::Playlists {
+            if let Some(found) = &mut core {
+                if let Some((artists, albums, songs)) = self.core.as_ref().and_then(|c| c.lib.external_search(self.search_query.trim(), limit)) {
+                    for a in artists {
+                        let i = self.artists.iter().position(|item| item.id == a.id).unwrap_or_else(|| {
+                            std::sync::Arc::make_mut(&mut self.artists).push(a);
+                            self.artists.len() - 1
+                        });
+                        self.artist_ids.insert(self.artists[i].id.clone(), i as u32);
+                        found.artists.push(i as u32);
+                    }
+                    for a in albums {
+                        let i = self.albums.iter().position(|item| item.id == a.id).unwrap_or_else(|| {
+                            std::sync::Arc::make_mut(&mut self.albums).push(a);
+                            self.albums.len() - 1
+                        });
+                        found.albums.push(i as u32);
+                    }
+                    found.songs.extend(songs);
+                }
+            }
+        }
         let artists_data = self.artists.clone();
         let albums_data = self.albums.clone();
         let sample = navia_core::library::text::Needle::new(&needle);
-        let core = self.core_search(&self.search_query, limit);
         let full = core.as_ref().map_or([false; 4], |found| found.full);
         let core_playlists = core.as_ref().map(|found| found.playlists.clone()).unwrap_or_default();
         let (artists, mut albums, best): (Vec<u32>, Vec<u32>, Option<SearchKind>) = match &core {

@@ -122,7 +122,7 @@ impl Shell {
                 let (album_id, menu_id) = (album.id.clone(), album.id.clone());
                 let carried = album_drag(&album);
                 self.card_shell(("card", ix), width, group, None, art)
-                    .child(crate::ui::titled(&t, div().id("name").truncate().font_weight(CARD_TITLE_WEIGHT).child(album.name.clone()).full_text_tip(&t, album.name.clone()), album.explicit, CARD_TEXT).mt(t.s(CARD_TEXT_GAP)))
+                    .child(crate::ui::titled(&t, div().id("name").truncate().font_weight(CARD_TITLE_WEIGHT).child(album.name.clone()).full_text_tip(&t, album.name.clone()), album.explicit, CARD_TEXT).mt(t.s(CARD_TEXT_GAP)).children(crate::ui::provider_tag(&t, &album.id, self.prefs.external_album_tags)))
                     .child(sub)
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| this.collection_press(carried.clone(), event, cx)))
                     .stop(&t).on_click(cx.listener(move |this, _, _, cx| {
@@ -149,7 +149,7 @@ impl Shell {
                         let ids = if *hovered { vec![hovered_id.clone()] } else { Vec::new() };
                         this.prefetch_after(crate::view_artist::PrefetchSlot::Hover, ids, crate::theme::size::HOVER_PREFETCH_WAIT, &layout, cx);
                     }))
-                    .child(div().id("name").mt(t.s(CARD_TEXT_GAP)).w_full().text_center().truncate().font_weight(CARD_TITLE_WEIGHT).child(artist.name.clone()).full_text_tip(&t, artist.name.clone()))
+                    .child(div().flex().items_center().justify_center().mt(t.s(CARD_TEXT_GAP)).child(div().id("name").truncate().font_weight(CARD_TITLE_WEIGHT).child(artist.name.clone()).full_text_tip(&t, artist.name.clone())).children(crate::ui::provider_tag(&t, &artist.id, self.prefs.external_artist_tags)))
                     .stop(&t).on_click(cx.listener(move |this, _, _, cx| {
                         this.opened_from_search(navia_core::library::search_history::OpenedKind::Artist, &artist_id, cx);
                         this.navigate(route.clone(), cx)
@@ -295,7 +295,7 @@ impl Shell {
                     .min_w(px(0.0))
                     .line_height(relative(1.32))
                     .text_size(t.text(TEXT_MD))
-                    .child(crate::ui::titled(&t, div().id("title").truncate().font_weight(ROW_TITLE_WEIGHT).text_color(t.t_em()).child(song.title.clone()).full_text_tip(&t, song.title.clone()), song.explicit, TEXT_MD))
+                    .child(crate::ui::titled(&t, div().id("title").truncate().font_weight(ROW_TITLE_WEIGHT).text_color(t.t_em()).child(song.title.clone()).full_text_tip(&t, song.title.clone()), song.explicit, TEXT_MD).children(crate::ui::provider_tag(&t, &song.id, self.prefs.external_song_tags)))
                     .child(artists),
             )
             .stop(&t)

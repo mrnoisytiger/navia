@@ -125,7 +125,13 @@ struct ArtistPage: View {
             }
         } else {
             PageFrame(shell: shell) {
-                PageScroll { EmptyStateView(symbol: "music.microphone", title: L("This artist isn't in the library")) }
+                PageScroll {
+                    if (shell.library as? CoreLibraryModel)?.readingArtist(id) == true {
+                        PageLoadingView()
+                    } else {
+                        EmptyStateView(symbol: "music.microphone", title: L("This artist isn't in the library"))
+                    }
+                }
             }
         }
     }

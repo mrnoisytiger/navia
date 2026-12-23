@@ -80,6 +80,17 @@ fn recency_of(id: &str, played: Option<&str>, heard: &std::collections::HashSet<
     crate::queue_order::recency(heard.contains(id), played.and_then(crate::dates::parse_iso8601_ms), now_ms).max(tired.get(id).map_or(0.0, |f| f.recency()))
 }
 
+// Reuse the same parameters for both tables, and keep local-only batches on the fast path.
+fn song_rows_sql(column: &str, chunk: &[u32]) -> String {
+    let holders = vec!["?"; chunk.len()].join(",");
+    let mut sql = format!("SELECT rowid, {column} FROM song WHERE rowid IN ({holders})");
+    if chunk.iter().any(|r| *r > i32::MAX as u32) {
+        let keys = (1..=chunk.len()).map(|n| format!("?{n}")).collect::<Vec<_>>().join(",");
+        sql.push_str(&format!(" UNION ALL SELECT rowid, {column} FROM external_song WHERE rowid IN ({keys})"));
+    }
+    sql
+}
+
 impl Library {
     /// Row ids of every song in order, filtered by a search string when given. Rows come from
     /// [`Self::songs_by_rowid`].
@@ -358,9 +369,7 @@ impl Library {
         let mut found = std::collections::HashMap::with_capacity(rowids.len());
         self.read(|c| {
             for chunk in rowids.chunks(500) {
-                let holders = vec!["?"; chunk.len()].join(",");
-                let sql = format!("SELECT rowid, data FROM song WHERE rowid IN ({holders})");
-                let mut st = c.prepare_cached(&sql)?;
+                let mut st = c.prepare_cached(&song_rows_sql("data", chunk))?;
                 let rows = st.query_map(params_from_iter(chunk.iter().map(|r| *r as i64)), |r| Ok((r.get::<_, i64>(0)? as u32, r.get::<_, String>(1)?)))?;
                 for row in rows {
                     let (rowid, data) = row?;
@@ -424,7 +433,7 @@ impl Library {
     pub fn song_rowids(&self, ids: &[String]) -> Result<Vec<u32>> {
         self.read(|c| {
             let mut out = Vec::with_capacity(ids.len());
-            let mut st = c.prepare_cached("SELECT rowid FROM song WHERE id = ?1")?;
+            let mut st = c.prepare_cached("SELECT rowid FROM song WHERE id = ?1 UNION ALL SELECT rowid FROM external_song WHERE id = ?1 LIMIT 1")?;
             for id in ids {
                 if let Some(rowid) = st.query_map([id], |r| r.get::<_, i64>(0))?.next() {
                     out.push(rowid? as u32);
@@ -439,8 +448,7 @@ impl Library {
         let mut found: std::collections::HashMap<u32, String> = std::collections::HashMap::with_capacity(rowids.len());
         self.read(|c| {
             for chunk in rowids.chunks(500) {
-                let holders = vec!["?"; chunk.len()].join(",");
-                let mut st = c.prepare_cached(&format!("SELECT rowid, id FROM song WHERE rowid IN ({holders})"))?;
+                let mut st = c.prepare_cached(&song_rows_sql("id", chunk))?;
                 let rows = st.query_map(params_from_iter(chunk.iter().map(|r| *r as i64)), |r| Ok((r.get::<_, i64>(0)? as u32, r.get::<_, String>(1)?)))?;
                 for row in rows {
                     let (rowid, id) = row?;
@@ -452,19 +460,24 @@ impl Library {
         Ok(rowids.iter().filter_map(|r| found.get(r).cloned()).collect())
     }
 
-    /// Durations in milliseconds for song ids. Unknown songs and songs without a duration are
-    /// left out.
+    /// Durations in milliseconds for queued song IDs, including cached external tracks.
     pub fn durations_by_id(&self, ids: &[String]) -> Result<std::collections::HashMap<String, u64>> {
         let mut found = std::collections::HashMap::with_capacity(ids.len());
         self.read(|c| {
             for chunk in ids.chunks(500) {
-                let holders = vec!["?"; chunk.len()].join(",");
-                let mut st = c.prepare_cached(&format!("SELECT id, duration FROM song WHERE id IN ({holders})"))?;
+                let holders = (1..=chunk.len()).map(|n| format!("?{n}")).collect::<Vec<_>>().join(",");
+                let mut sql = format!("SELECT id, duration FROM song WHERE id IN ({holders})");
+                if chunk.iter().any(|id| crate::external::provider(id).is_some()) {
+                    sql.push_str(&format!(" UNION ALL SELECT e.id, json_extract(e.data, '$.duration')
+                        FROM external_song e LEFT JOIN song s ON s.id = e.id
+                        WHERE e.id IN ({holders}) AND coalesce(s.duration, 0) <= 0"));
+                }
+                let mut st = c.prepare_cached(&sql)?;
                 let rows = st.query_map(params_from_iter(chunk.iter()), |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)))?;
                 for row in rows {
                     let (id, duration) = row?;
-                    if let Some(d) = duration.filter(|d| *d > 0) {
-                        found.insert(id, d as u64 * 1000);
+                    if let Some(ms) = duration.filter(|d| *d > 0).and_then(|d| (d as u64).checked_mul(1000)) {
+                        found.insert(id, ms);
                     }
                 }
             }

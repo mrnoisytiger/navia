@@ -87,7 +87,8 @@ pub struct ArtistCredit {
     pub name: String,
 }
 
-pub(crate) fn song_row(rowid: Option<u32>, s: Song) -> SongRow {
+pub(crate) fn song_row(rowid: Option<u32>, mut s: Song) -> SongRow {
+    if let Some(credit) = navia_core::external::song_artist_credit(&s) { s.artists = vec![credit]; }
     let artist = s.artist_line();
     let genre = s.genre.or_else(|| s.genres.into_iter().next().map(|g| g.name));
     let explicit = navia_core::client::is_explicit(s.explicit_status.as_deref());
@@ -774,6 +775,10 @@ impl NaviaPlayer {
         self.inner.set_repeat(mode.into());
     }
 
+    pub fn set_external_media(&self, enabled: bool) {
+        self.inner.set_external_media(enabled);
+    }
+
     pub fn set_sleep_timer(&self, timer: Option<SleepTimerChoice>) {
         self.inner.set_sleep_timer(timer.map(Into::into));
     }
@@ -982,4 +987,32 @@ pub fn navia_core_version() -> String {
 #[uniffi::export]
 pub fn output_devices() -> Result<Vec<OutputDevice>, NaviaError> {
     Ok(navia_core::audio::player::Player::list_devices()?.into_iter().map(|d| OutputDevice { id: d.id, name: d.name, is_default: d.is_default }).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn external_playlist_entry_keeps_its_primary_artist_for_navigation() {
+        let song: Song = serde_json::from_value(serde_json::json!({
+            "id":"ext-tidal-song-123", "title":"Song", "artist":"An Artist", "artistId":"ext-tidal-artist-456"
+        })).unwrap();
+        let row = song_row(None, song);
+        assert_eq!(row.artists.len(), 1);
+        assert_eq!(row.artists[0].id, "ext-tidal-artist-456");
+        assert_eq!(row.artists[0].name, "An Artist");
+        assert_eq!(row.artist.as_deref(), Some("An Artist"));
+    }
+
+    #[test]
+    fn external_playlist_entry_preserves_each_structured_artist_credit() {
+        let song: Song = serde_json::from_value(serde_json::json!({
+            "id":"ext-tidal-song-123", "title":"Song", "artist":"A", "artistId":"ext-tidal-artist-1",
+            "artists":[{"id":"ext-tidal-artist-1", "name":"A"}, {"id":"ext-tidal-artist-2", "name":"B"}]
+        })).unwrap();
+        let row = song_row(None, song);
+        assert_eq!(row.artists.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["ext-tidal-artist-1", "ext-tidal-artist-2"]);
+        assert_eq!(row.artist.as_deref(), Some("A, B"));
+    }
 }

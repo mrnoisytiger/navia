@@ -492,7 +492,7 @@ impl Shell {
         let actions_w = c.actions;
         let pill_inset = 6.5;
         let artists = self.artist_links(("album-artist", list * 100_000 + pos), &song, dim_color, cx);
-        let title_cell = two_line_title(&t, &song, name_color, dim_color, artists);
+        let title_cell = two_line_title(&t, &song, name_color, dim_color, artists, self.prefs.external_song_tags);
         let mut row = div()
             .id(("page-row", pos))
             .group(group.name())
@@ -649,7 +649,7 @@ impl Shell {
         let title = if compact {
             crate::ui::titled(&t, div().id("title").truncate().text_color(name_color).font_weight(ROW_TITLE_WEIGHT).child(song.title.clone()), song.explicit, TEXT_MD)
         } else {
-            two_line_title(&t, &song, name_color, dim_color, div().truncate().child(song.artist.clone()).into_any_element())
+            two_line_title(&t, &song, name_color, dim_color, div().truncate().child(song.artist.clone()).into_any_element(), self.prefs.external_song_tags)
         };
         let mut row = div()
             .relative()
@@ -839,7 +839,7 @@ impl Shell {
                 }))),
             )
             .child(
-                mini_row_text(crate::ui::titled(&t, div().id("title").truncate().font_weight(ROW_TITLE_WEIGHT).text_color(name).child(song.title.clone()).full_text_tip(&t, song.title.clone()), song.explicit, TEXT_MD), sub)
+                mini_row_text(crate::ui::titled(&t, div().id("title").truncate().font_weight(ROW_TITLE_WEIGHT).text_color(name).child(song.title.clone()).full_text_tip(&t, song.title.clone()), song.explicit, TEXT_MD).children(crate::ui::provider_tag(&t, &song.id, self.prefs.external_song_tags)), sub)
                     .opacity(offline_opacity)
                     // Pressing the text lifts the row. The art's play button and the actions are buttons.
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -983,13 +983,13 @@ pub fn row_fills(t: &crate::theme::Theme, selected: bool, downloaded: bool) -> (
     }
 }
 
-pub fn two_line_title(t: &crate::theme::Theme, song: &crate::model::Song, name: Hsla, dim: Hsla, artists: AnyElement) -> gpui::Div {
+pub fn two_line_title(t: &crate::theme::Theme, song: &crate::model::Song, name: Hsla, dim: Hsla, artists: AnyElement, tags: bool) -> gpui::Div {
     div()
         .flex()
         .flex_col()
         .min_w(px(0.0))
         .line_height(relative(1.32))
-        .child(div().id("title").truncate().text_color(name).font_weight(ROW_TITLE_WEIGHT).child(song.title.clone()).full_text_tip(t, song.title.clone()))
+        .child(div().flex().items_center().child(div().id("title").truncate().text_color(name).font_weight(ROW_TITLE_WEIGHT).child(song.title.clone()).full_text_tip(t, song.title.clone())).children(crate::ui::provider_tag(t, &song.id, tags)))
         .child(div().flex().flex_row().items_center().min_w(px(0.0)).overflow_hidden().text_color(dim).when(song.explicit, |d| d.child(crate::ui::explicit_mark(t, TEXT_MD).ml(px(0.0)).mr(t.s(TEXT_MD * 0.3)))).child(artists))
 }
 

@@ -1669,7 +1669,11 @@ enum ScrobbleChoice: String {
 
     /// Everyone credited on a song, or its display name when the server sends no credits.
     func artistTargets(of song: SongRow) -> [FeaturedArtist] {
-        let credited = song.credits.filter { $0.artistID != nil }
+        var seen = Set<String>()
+        let credited = song.credits.filter { credit in
+            guard let id = credit.artistID, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+            return seen.insert(id).inserted
+        }
         if !credited.isEmpty { return credited }
         guard let artist = library.artist(named: song.artist) else { return [] }
         return [FeaturedArtist(name: artist.name, photoURL: artist.photoURL, artistID: artist.id)]
@@ -1678,5 +1682,38 @@ enum ScrobbleChoice: String {
     func goToArtist(_ target: FeaturedArtist) {
         guard let id = target.artistID else { return }
         go(.artist(id))
+    }
+
+    func goToArtist(of song: SongRow) {
+        if let target = artistTargets(of: song).first { goToArtist(target); return }
+        guard let source = externalProvider(id: song.id), let library = library as? CoreLibraryModel,
+              let core = library.core, library.discoverExternal else { return }
+        Task { [weak self] in
+            let found = try? await core.externalSearch(query: song.artist, limit: 20)
+            guard let self, (self.library as? CoreLibraryModel) === library, library.discoverExternal else { return }
+            let matches = found?.artists.filter {
+                externalProvider(id: $0.id) == source && $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .caseInsensitiveCompare(song.artist.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
+            } ?? []
+            if matches.count == 1 { self.go(.artist(matches[0].id)) } else { self.go(.search(song.artist)) }
+        }
+    }
+}
+@MainActor @Observable final class ExternalMedia {
+    static let shared = ExternalMedia()
+    func visible(_ songs: [SongRow]) -> [SongRow] {
+        shown ? songs : songs.filter { externalProvider(id: $0.id) == nil }
+    }
+    var shown = UserDefaults.standard.object(forKey: "externalMedia") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(shown, forKey: "externalMedia") }
+    }
+    var songs = UserDefaults.standard.object(forKey: "externalSongTags") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(songs, forKey: "externalSongTags") }
+    }
+    var albums = UserDefaults.standard.object(forKey: "externalAlbumTags") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(albums, forKey: "externalAlbumTags") }
+    }
+    var artists = UserDefaults.standard.object(forKey: "externalArtistTags") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(artists, forKey: "externalArtistTags") }
     }
 }

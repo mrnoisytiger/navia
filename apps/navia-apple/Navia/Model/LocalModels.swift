@@ -115,7 +115,7 @@ import NaviaCoreFFI
         sort = defaultSort
         descending = defaultSort.startsDescending
         haystacks = normalizeTexts(texts: rows.map { "\($0.title) \($0.artist) \($0.album)" })
-        rebuild()
+        followVisibility()
         collection.listen { [weak self] in
             guard let self, self.filter != .all else { return }
             self.rebuild() // Only filtered lists change shape when a favorite or download changes.
@@ -154,8 +154,15 @@ import NaviaCoreFFI
         }
     }
 
-    /// the whole list in its own order, which is when songs can be moved.
-    var showsListOrder: Bool { sort == .order && filter == .all && query.trimmingCharacters(in: .whitespaces).isEmpty }
+    private func followVisibility() {
+        _ = withObservationTracking { ExternalMedia.shared.shown } onChange: { [weak self] in
+            Task { @MainActor in self?.followVisibility() }
+        }
+        rebuild()
+    }
+
+    /// A drag destination must be an unfiltered list position.
+    var showsListOrder: Bool { count == all.count && sort == .order && filter == .all && query.trimmingCharacters(in: .whitespaces).isEmpty }
 
     /// Moves songs, by index in the list's own order, to before `before`. Only in list order, unfiltered.
     func move(_ rows: [Int], before: Int) {
@@ -189,7 +196,7 @@ import NaviaCoreFFI
         if let sorted, sorted.sort == sort, sorted.descending == descending { return sorted.order }
         var indices = Array(all.indices)
         if let column = sort.tableColumn {
-            if let sorter {
+            if let sorter, !all.contains(where: { externalProvider(id: $0.id) != nil }) {
                 indices = sorter(all.map(\.id), column, !descending)
             } else {
                 indices = Self.sampleSort(all, column, ascending: !descending)
@@ -238,6 +245,7 @@ import NaviaCoreFFI
     private func rebuild() {
         let needle = SearchNeedle(query)
         var indices = order().filter { needle.matches(folded: haystacks[$0]) }
+        if !ExternalMedia.shared.shown { indices.removeAll { externalProvider(id: all[$0].id) != nil } }
         if filter == .favorites {
             indices = indices.filter { collection.favoriteSongs.contains(all[$0].id) }
         } else if filter == .downloaded {
